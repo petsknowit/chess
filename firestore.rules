@@ -1,0 +1,315 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net: Default-deny all reads and writes unless explicitly matched below.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ── Shared Primitives ──────────────────────────────────────────────────────
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser()
+        && request.auth.token.email == 'petsknowit@gmail.com';
+    }
+
+    function isStringList(listVal, maxItems) {
+      return listVal is list
+        && listVal.size() <= maxItems
+        && (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() <= 128));
+    }
+
+    // ── Entity Validators (Synchronized with firebase-blueprint.json) ─────────
+    function isValidUserPreferences(prefs) {
+      return prefs is map
+        && prefs.keys().hasAll([
+          'appearanceMode',
+          'boardTheme',
+          'pieceStyle',
+          'cartoonPresetId',
+          'themeMode',
+          'soundEnabled',
+          'showCoordinates',
+          'showLegalMoves'
+        ])
+        && prefs.keys().hasOnly([
+          'appearanceMode',
+          'boardTheme',
+          'pieceStyle',
+          'cartoonPresetId',
+          'themeMode',
+          'soundEnabled',
+          'showCoordinates',
+          'showLegalMoves'
+        ])
+        && prefs.appearanceMode in ['classic', 'cartoon']
+        && prefs.boardTheme is string && prefs.boardTheme.size() >= 1 && prefs.boardTheme.size() <= 64
+        && prefs.pieceStyle is string && prefs.pieceStyle.size() >= 1 && prefs.pieceStyle.size() <= 64
+        && prefs.cartoonPresetId is string && prefs.cartoonPresetId.size() <= 64
+        && prefs.themeMode in ['dark', 'light']
+        && prefs.soundEnabled is bool
+        && prefs.showCoordinates is bool
+        && prefs.showLegalMoves is bool;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data is map
+        && data.keys().hasAll([
+          'uid',
+          'email',
+          'name',
+          'xp',
+          'pointsBalance',
+          'streakDays',
+          'lastActiveDate',
+          'studyMinutes',
+          'dailyGoalXp',
+          'dailyXpEarned',
+          'dailyChallengeDoneDate',
+          'adventureStarsTotal',
+          'favorites',
+          'recentOpenings',
+          'completedOpeningIds',
+          'unlockedCustomizationIds',
+          'solvedPuzzleIds',
+          'achievementIds',
+          'preferences',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'email',
+          'name',
+          'xp',
+          'pointsBalance',
+          'streakDays',
+          'lastActiveDate',
+          'studyMinutes',
+          'dailyGoalXp',
+          'dailyXpEarned',
+          'dailyChallengeDoneDate',
+          'adventureStarsTotal',
+          'favorites',
+          'recentOpenings',
+          'completedOpeningIds',
+          'unlockedCustomizationIds',
+          'solvedPuzzleIds',
+          'achievementIds',
+          'preferences',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.email is string && data.email.size() <= 160
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.xp is int && data.xp >= 0 && data.xp <= 10000000
+        && data.pointsBalance is int && data.pointsBalance >= 0 && data.pointsBalance <= 10000000
+        && data.streakDays is int && data.streakDays >= 0 && data.streakDays <= 36500
+        && data.lastActiveDate is string && data.lastActiveDate.size() <= 32
+        && data.studyMinutes is int && data.studyMinutes >= 0 && data.studyMinutes <= 10000000
+        && data.dailyGoalXp is int && data.dailyGoalXp >= 0 && data.dailyGoalXp <= 100000
+        && data.dailyXpEarned is int && data.dailyXpEarned >= 0 && data.dailyXpEarned <= 1000000
+        && data.dailyChallengeDoneDate is string && data.dailyChallengeDoneDate.size() <= 32
+        && data.adventureStarsTotal is int && data.adventureStarsTotal >= 0 && data.adventureStarsTotal <= 10000
+        && isStringList(data.favorites, 100)
+        && isStringList(data.recentOpenings, 50)
+        && isStringList(data.completedOpeningIds, 100)
+        && isStringList(data.unlockedCustomizationIds, 200)
+        && isStringList(data.solvedPuzzleIds, 500)
+        && isStringList(data.achievementIds, 50)
+        && isValidUserPreferences(data.preferences)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdventureLevelProgress(data, userId, levelId) {
+      return data is map
+        && data.keys().hasAll([
+          'uid',
+          'levelId',
+          'worldId',
+          'stars',
+          'score',
+          'hintsUsed',
+          'movesTaken',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'levelId',
+          'worldId',
+          'stars',
+          'score',
+          'hintsUsed',
+          'movesTaken',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && isValidId(data.levelId)
+        && data.levelId == levelId
+        && isValidId(data.worldId)
+        && data.stars is int && data.stars >= 1 && data.stars <= 3
+        && data.score is int && data.score >= 0 && data.score <= 100000
+        && data.hintsUsed is int && data.hintsUsed >= 0 && data.hintsUsed <= 500
+        && data.movesTaken is int && data.movesTaken >= 1 && data.movesTaken <= 1000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // ── /users/{userId} ────────────────────────────────────────────────────────
+    match /users/{userId} {
+      // PII isolated: only verified owner or verified admin can read single profile.
+      allow get: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      // Explicitly forbid blanket listing of user profiles except by verified admin.
+      allow list: if isAdmin();
+
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && (isOwner(userId) || isAdmin())
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'email',
+            'name',
+            'xp',
+            'pointsBalance',
+            'streakDays',
+            'lastActiveDate',
+            'studyMinutes',
+            'dailyGoalXp',
+            'dailyXpEarned',
+            'dailyChallengeDoneDate',
+            'adventureStarsTotal',
+            'favorites',
+            'recentOpenings',
+            'completedOpeningIds',
+            'unlockedCustomizationIds',
+            'solvedPuzzleIds',
+            'achievementIds',
+            'preferences',
+            'updatedAt'
+          ])) ||
+          (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly([
+            'email',
+            'name',
+            'xp',
+            'pointsBalance',
+            'streakDays',
+            'lastActiveDate',
+            'studyMinutes',
+            'dailyGoalXp',
+            'dailyXpEarned',
+            'dailyChallengeDoneDate',
+            'adventureStarsTotal',
+            'favorites',
+            'recentOpenings',
+            'completedOpeningIds',
+            'unlockedCustomizationIds',
+            'solvedPuzzleIds',
+            'achievementIds',
+            'preferences',
+            'updatedAt'
+          ]))
+        );
+
+      allow delete: if isAdmin() && isValidId(userId);
+
+      // ── /users/{userId}/adventureLevels/{levelId} ────────────────────────────
+      match /adventureLevels/{levelId} {
+        allow get: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(levelId)
+          && (isOwner(userId) || isAdmin())
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow list: if isVerifiedUser()
+          && (isOwner(userId) || isAdmin())
+          && existing().uid == userId
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow create: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(levelId)
+          && (isOwner(userId) || isAdmin())
+          && isValidAdventureLevelProgress(incoming(), userId, levelId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            exists(/databases/$(database)/documents/users/$(userId))
+            || existsAfter(/databases/$(database)/documents/users/$(userId))
+          );
+
+        allow update: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(levelId)
+          && isValidAdventureLevelProgress(incoming(), userId, levelId)
+          && incoming().uid == existing().uid
+          && incoming().levelId == existing().levelId
+          && incoming().worldId == existing().worldId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && (
+            (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+              'stars',
+              'score',
+              'hintsUsed',
+              'movesTaken',
+              'updatedAt'
+            ])) ||
+            (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly([
+              'stars',
+              'score',
+              'hintsUsed',
+              'movesTaken',
+              'updatedAt'
+            ]))
+          );
+
+        allow delete: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(levelId)
+          && (isOwner(userId) || isAdmin())
+          && exists(/databases/$(database)/documents/users/$(userId));
+      }
+    }
+  }
+}

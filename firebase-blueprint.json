@@ -1,0 +1,263 @@
+{
+  "entities": {
+    "UserPreferences": {
+      "title": "UserPreferences",
+      "description": "Board, appearance, and interface preferences persisted for a player.",
+      "type": "object",
+      "properties": {
+        "appearanceMode": {
+          "type": "string",
+          "enum": ["classic", "cartoon"],
+          "description": "Visual theme mode for boards and UI."
+        },
+        "boardTheme": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Selected chessboard theme identifier."
+        },
+        "pieceStyle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Selected chess piece set style identifier."
+        },
+        "cartoonPresetId": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Selected cartoon visual preset identifier."
+        },
+        "themeMode": {
+          "type": "string",
+          "enum": ["dark", "light"],
+          "description": "Application color scheme."
+        },
+        "soundEnabled": {
+          "type": "boolean",
+          "description": "Whether board move and capture sounds are enabled."
+        },
+        "showCoordinates": {
+          "type": "boolean",
+          "description": "Whether file and rank coordinates are shown on the board."
+        },
+        "showLegalMoves": {
+          "type": "boolean",
+          "description": "Whether legal target squares are highlighted."
+        }
+      },
+      "required": [
+        "appearanceMode",
+        "boardTheme",
+        "pieceStyle",
+        "cartoonPresetId",
+        "themeMode",
+        "soundEnabled",
+        "showCoordinates",
+        "showLegalMoves"
+      ]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Cloud-synced chess progression, XP, unlocks, and preferences for an authenticated user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Authenticated user email address."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Display name of the player."
+        },
+        "xp": {
+          "type": "integer",
+          "description": "Cumulative experience points earned."
+        },
+        "pointsBalance": {
+          "type": "integer",
+          "description": "Current Academy points balance."
+        },
+        "streakDays": {
+          "type": "integer",
+          "description": "Consecutive active study days."
+        },
+        "lastActiveDate": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "YYYY-MM-DD date of last recorded study activity."
+        },
+        "studyMinutes": {
+          "type": "integer",
+          "description": "Total logged study minutes."
+        },
+        "dailyGoalXp": {
+          "type": "integer",
+          "description": "Daily XP study target."
+        },
+        "dailyXpEarned": {
+          "type": "integer",
+          "description": "XP earned on the current active day."
+        },
+        "dailyChallengeDoneDate": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "YYYY-MM-DD date when daily challenge was completed, or empty string."
+        },
+        "adventureStarsTotal": {
+          "type": "integer",
+          "description": "Total stars earned across Adventure Mode worlds."
+        },
+        "favorites": {
+          "type": "array",
+          "description": "Bookmarked opening IDs (max 100)."
+        },
+        "recentOpenings": {
+          "type": "array",
+          "description": "Recently studied opening IDs (max 50)."
+        },
+        "completedOpeningIds": {
+          "type": "array",
+          "description": "Completed opening lesson IDs (max 100)."
+        },
+        "unlockedCustomizationIds": {
+          "type": "array",
+          "description": "Unlocked cosmetic item IDs (max 200)."
+        },
+        "solvedPuzzleIds": {
+          "type": "array",
+          "description": "Solved puzzle IDs (max 500)."
+        },
+        "achievementIds": {
+          "type": "array",
+          "description": "Unlocked achievement IDs (max 50)."
+        },
+        "preferences": {
+          "$ref": "#/entities/UserPreferences",
+          "description": "Saved board and visual preferences."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when cloud profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when cloud profile was last updated."
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "name",
+        "xp",
+        "pointsBalance",
+        "streakDays",
+        "lastActiveDate",
+        "studyMinutes",
+        "dailyGoalXp",
+        "dailyXpEarned",
+        "dailyChallengeDoneDate",
+        "adventureStarsTotal",
+        "favorites",
+        "recentOpenings",
+        "completedOpeningIds",
+        "unlockedCustomizationIds",
+        "solvedPuzzleIds",
+        "achievementIds",
+        "preferences",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdventureLevelProgress": {
+      "title": "AdventureLevelProgress",
+      "description": "Per-level Adventure Mode star rating and completion stats owned by a user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the player."
+        },
+        "levelId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Identifier of the Adventure level."
+        },
+        "worldId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Identifier of the Adventure world."
+        },
+        "stars": {
+          "type": "integer",
+          "description": "Best star rating earned (1 to 3)."
+        },
+        "score": {
+          "type": "integer",
+          "description": "Best score achieved on the level."
+        },
+        "hintsUsed": {
+          "type": "integer",
+          "description": "Hints used in the best completion."
+        },
+        "movesTaken": {
+          "type": "integer",
+          "description": "Moves taken in the best completion."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of first level clear."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of most recent improvement."
+        }
+      },
+      "required": [
+        "uid",
+        "levelId",
+        "worldId",
+        "stars",
+        "score",
+        "hintsUsed",
+        "movesTaken",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Private owner-scoped cloud progression record for a player."
+    },
+    "/users/{userId}/adventureLevels/{levelId}": {
+      "schema": {
+        "$ref": "#/entities/AdventureLevelProgress"
+      },
+      "description": "Adventure Mode stage completion progress scoped beneath a player profile."
+    }
+  }
+}

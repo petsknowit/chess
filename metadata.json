@@ -1,0 +1,6 @@
+{
+  "name": "Gambit Academy — Chess Opening Trainer",
+  "description": "Interactive chess opening academy featuring visual move explanations, branching variation trees, Web Worker AI opponent, spaced-repetition trainer, quizzes, leaderboards, and AI coaching.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
