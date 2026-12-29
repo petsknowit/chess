@@ -17,11 +17,24 @@ import {
   Shield,
   ArrowRight,
   BookOpen,
+  Swords,
+  Target,
 } from 'lucide-react';
 import { api } from '../../lib/api.ts';
 import { ChessBoard } from './ChessBoard.tsx';
 import { AvatarDisplay } from './AvatarDisplay.tsx';
-import type { AcademyUser, BoardPreferences } from '../../chess/types.ts';
+import { EndgameWorldArena, type EndgameLevelItem } from './EndgameWorldArena.tsx';
+import { EndgameWorldTutorialModal } from './EndgameWorldTutorialModal.tsx';
+import { useAppearance } from '../../context/AppearanceContext.tsx';
+import type {
+  AcademyUser,
+  BoardPreferences,
+  EndgameAiDifficulty,
+  EndgameBriefing,
+  EndgameDifficultyRank,
+  EndgamePostGameNotes,
+  EndgameStarRules,
+} from '../../chess/types.ts';
 import {
   loadGuestAdventureProgress,
   saveGuestAdventureLevel,
@@ -36,6 +49,7 @@ interface AdventureViewProps {
   onRequireAuth: (reason: string) => void;
   onOpenCheckout: () => void;
   onPointsUpdated?: (newBalance: number) => void;
+  onUserProgressUpdated?: () => void;
   onToast?: (msg: string) => void;
 }
 
@@ -55,6 +69,7 @@ interface WorldData {
   userStars: number;
   userCompletedCount: number;
   isUnlocked: boolean;
+  accessOverride?: 'grant' | 'revoke' | null;
 }
 
 interface LevelData {
@@ -75,6 +90,13 @@ interface LevelData {
   pointsReward: number;
   unlockItemId?: string | null;
   sortOrder: number;
+  playMode?: 'puzzle' | 'ai_game';
+  difficultyRank?: EndgameDifficultyRank | '';
+  aiDifficulty?: EndgameAiDifficulty | '';
+  objectiveType?: 'win' | 'defend';
+  isPublished?: boolean;
+  briefing?: EndgameBriefing | null;
+  postgame?: EndgamePostGameNotes | null;
   userStars: number;
   userScore: number;
   userCompleted: boolean;
@@ -104,12 +126,16 @@ export const AdventureView: React.FC<AdventureViewProps> = ({
   onRequireAuth,
   onOpenCheckout,
   onPointsUpdated,
+  onUserProgressUpdated,
   onToast,
 }) => {
+  const { appearanceMode } = useAppearance();
+  const isCartoon = appearanceMode === 'cartoon';
   const [loading, setLoading] = useState(true);
   const [worlds, setWorlds] = useState<WorldData[]>([]);
   const [totalStars, setTotalStars] = useState(0);
   const [maxStars, setMaxStars] = useState(90);
+  const [endgameStarRules, setEndgameStarRules] = useState<EndgameStarRules | null>(null);
   const [nextLevelInfo, setNextLevelInfo] = useState<{
     worldId: string;
     levelId: string;
@@ -122,6 +148,12 @@ export const AdventureView: React.FC<AdventureViewProps> = ({
   const [selectedWorldId, setSelectedWorldId] = useState<string | null>(null);
   const [worldLevels, setWorldLevels] = useState<LevelData[]>([]);
   const [loadingLevels, setLoadingLevels] = useState(false);
+
+  // Endgame World Unlock Tutorial state
+  const [showEndgameTutorial, setShowEndgameTutorial] = useState(false);
+  const [endgameTutorialIsUnlock, setEndgameTutorialIsUnlock] = useState(false);
+  const prevEndgameUnlockedRef = React.useRef<boolean | null>(null);
+  const egTutorialStorageKey = `gambit_eg_tutorial_seen_${user?.id || user?.email || 'guest'}`;
 
   // Play Level State
   const [activeLevel, setActiveLevel] = useState<LevelData | null>(null);
@@ -161,6 +193,9 @@ export const AdventureView: React.FC<AdventureViewProps> = ({
       const accountMirror = !isGuest && user?.email ? loadAccountMirror(user.email) : null;
       const localOverlay = guestProgress || accountMirror?.adventureLevels;
 
+      const isAdmin = user?.role === 'admin';
+      const isPro = user?.subscription === 'premium' || isAdmin;
+
       if (localOverlay && Object.keys(localOverlay).length > 0) {
         const starsByWorld: Record<string, number> = {};
         const completedByWorld: Record<string, number> = {};
@@ -173,25 +208,76 @@ export const AdventureView: React.FC<AdventureViewProps> = ({
         }
 
         starsCount = Math.max(starsCount, localTotalStars);
-        const isPro = user?.subscription === 'premium';
+        const hasClearedWorld6 =
+          Boolean(localOverlay['w6_l5_zenith_boss']?.stars) ||
+          (completedByWorld['world_grandmaster_castle'] || 0) >= 1;
+        const egWorldEntry = worldsList.find((w) => w.id === 'world_endgame_world');
+        const hasCompletedEndgameWorld =
+          (completedByWorld['world_endgame_world'] || 0) >= (egWorldEntry?.levelsCount || 10);
+
+        let prevCompleted = true;
         worldsList = worldsList.map((w) => {
           const wStars = Math.max(w.userStars || 0, starsByWorld[w.id] || 0);
           const wCompleted = Math.max(w.userCompletedCount || 0, completedByWorld[w.id] || 0);
           const meetsStars = starsCount >= w.requiredStars;
           const meetsPro = w.isUnlocked || !w.isPremium || isPro;
+
+          let isWorldUnlocked = w.isUnlocked;
+          if (isAdmin) {
+            isWorldUnlocked = true;
+          } else if (w.accessOverride === 'revoke') {
+            isWorldUnlocked = false;
+          } else if (w.accessOverride === 'grant') {
+            isWorldUnlocked = true;
+          } else if (w.worldNumber === 1) {
+            isWorldUnlocked = true;
+          } else if (w.id === 'world_space_chess' || w.worldNumber === 7) {
+            isWorldUnlocked = w.isUnlocked || hasClearedWorld6 || isPro || meetsStars || starsCount >= 20;
+          } else if (w.id === 'world_sovereign_gauntlet' || w.worldNumber === 9) {
+            isWorldUnlocked = w.isUnlocked || hasCompletedEndgameWorld;
+          } else {
+            isWorldUnlocked = w.isUnlocked || ((meetsStars || prevCompleted || isPro) && meetsPro);
+          }
+
+          prevCompleted = wCompleted >= (w.levelsCount || 5);
+
           return {
             ...w,
             userStars: wStars,
             userCompletedCount: wCompleted,
-            isUnlocked: (w.worldNumber === 1 || meetsStars) && meetsPro,
+            isUnlocked: isWorldUnlocked,
           };
         });
+      } else if (isAdmin) {
+        worldsList = worldsList.map((w) => ({
+          ...w,
+          isUnlocked: true,
+        }));
       }
 
       setWorlds(worldsList);
       setTotalStars(starsCount);
       setMaxStars(res.maxStars || 90);
+      if (res.endgameStarRules) setEndgameStarRules(res.endgameStarRules);
       setNextLevelInfo(res.nextLevel);
+
+      // Automatically display Endgame World Tutorial popup when Endgame World unlocks
+      const egWorld = worldsList.find((w) => w.id === 'world_endgame_world');
+      if (egWorld) {
+        const currentlyUnlocked = Boolean(egWorld.isUnlocked);
+        const wasUnlocked = prevEndgameUnlockedRef.current;
+        prevEndgameUnlockedRef.current = currentlyUnlocked;
+        const hasSeen =
+          typeof window !== 'undefined' && window.localStorage.getItem(egTutorialStorageKey) === '1';
+
+        if (
+          (wasUnlocked === false && currentlyUnlocked) ||
+          (currentlyUnlocked && !hasSeen && (egWorld.userCompletedCount || 0) === 0)
+        ) {
+          setEndgameTutorialIsUnlock(true);
+          setShowEndgameTutorial(true);
+        }
+      }
     } catch (err) {
       console.error('Failed to load adventure overview:', err);
     } finally {
@@ -200,6 +286,7 @@ export const AdventureView: React.FC<AdventureViewProps> = ({
   };
 
   useEffect(() => {
+    prevEndgameUnlockedRef.current = null;
     void fetchOverview();
   }, [user]);
 
@@ -230,6 +317,7 @@ export const AdventureView: React.FC<AdventureViewProps> = ({
         });
       }
       setWorldLevels(levels);
+      if (res.endgameStarRules) setEndgameStarRules(res.endgameStarRules);
       if (res.world) {
         setWorlds((prev) =>
           prev.map((w) => (w.id === res.world.id ? { ...w, ...res.world } : w))
@@ -386,8 +474,13 @@ export const AdventureView: React.FC<AdventureViewProps> = ({
     const starGain = Math.max(0, starsEarned - prevLevelStars);
     const optimisticTotalStars = totalStars + starGain;
     const isFirstClear = !activeLevel.userCompleted;
-    const isProActive = user?.subscription === 'premium';
+    const isAdmin = user?.role === 'admin';
+    const isProActive = user?.subscription === 'premium' || isAdmin;
+    const isZenithClear =
+      activeLevel.id === 'w6_l5_zenith_boss' ||
+      activeLevel.worldId === 'world_grandmaster_castle';
 
+    let prevCompleted = true;
     const optimisticWorlds = worlds.map((w) => {
       const nextWorldStars =
         w.id === activeLevel.worldId ? w.userStars + starGain : w.userStars;
@@ -397,11 +490,35 @@ export const AdventureView: React.FC<AdventureViewProps> = ({
           : w.userCompletedCount;
       const meetsStars = optimisticTotalStars >= w.requiredStars;
       const meetsPremium = w.isUnlocked || !w.isPremium || isProActive;
+
+      let isWorldUnlocked = w.isUnlocked;
+      if (isAdmin) {
+        isWorldUnlocked = true;
+      } else if (w.accessOverride === 'revoke') {
+        isWorldUnlocked = false;
+      } else if (w.accessOverride === 'grant') {
+        isWorldUnlocked = true;
+      } else if (w.worldNumber === 1) {
+        isWorldUnlocked = true;
+      } else if (w.id === 'world_space_chess' || w.worldNumber === 7) {
+        isWorldUnlocked = w.isUnlocked || isZenithClear || isProActive || meetsStars || optimisticTotalStars >= 20;
+      } else if (w.id === 'world_sovereign_gauntlet' || w.worldNumber === 9) {
+        const egWorld = worlds.find((ew) => ew.id === 'world_endgame_world');
+        const egCleared =
+          activeLevel.worldId === 'world_endgame_world' &&
+          (nextCompletedCount || 0) >= (egWorld?.levelsCount || 10);
+        isWorldUnlocked = w.isUnlocked || egCleared;
+      } else {
+        isWorldUnlocked = w.isUnlocked || ((meetsStars || prevCompleted || isProActive) && meetsPremium);
+      }
+
+      prevCompleted = (nextCompletedCount || 0) >= (w.levelsCount || 5);
+
       return {
         ...w,
         userStars: nextWorldStars,
         userCompletedCount: nextCompletedCount,
-        isUnlocked: (w.worldNumber === 1 || meetsStars) && meetsPremium,
+        isUnlocked: isWorldUnlocked,
       };
     });
 
@@ -410,6 +527,13 @@ export const AdventureView: React.FC<AdventureViewProps> = ({
       currWorldIdx >= 0 && currWorldIdx + 1 < optimisticWorlds.length
         ? optimisticWorlds[currWorldIdx + 1]
         : null;
+    const isNextWorldUnlocked = Boolean(
+      localNextWorldRaw && (
+        localNextWorldRaw.isUnlocked ||
+        isAdmin ||
+        (localNextWorldRaw.id === 'world_space_chess' && (isZenithClear || isProActive || optimisticTotalStars >= 20))
+      )
+    );
     const localNextWorld = localNextWorldRaw
       ? {
           id: localNextWorldRaw.id,
@@ -418,7 +542,7 @@ export const AdventureView: React.FC<AdventureViewProps> = ({
           subtitle: localNextWorldRaw.subtitle,
           requiredStars: localNextWorldRaw.requiredStars,
           isPremium: localNextWorldRaw.isPremium,
-          isUnlocked: Boolean(localNextWorldRaw.isUnlocked),
+          isUnlocked: isNextWorldUnlocked,
           firstLevelId: null,
         }
       : null;
@@ -533,8 +657,81 @@ export const AdventureView: React.FC<AdventureViewProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* ── Active Level Playable Modal / Overlay ── */}
-      {activeLevel && (
+      {/* ── Endgame World Unlock & Masterclass Tutorial Popup ── */}
+      <EndgameWorldTutorialModal
+        open={showEndgameTutorial}
+        isUnlockCelebration={endgameTutorialIsUnlock}
+        user={user}
+        starRules={endgameStarRules}
+        onClose={(dontShowAgain) => {
+          setShowEndgameTutorial(false);
+          if (dontShowAgain !== false && typeof window !== 'undefined') {
+            window.localStorage.setItem(egTutorialStorageKey, '1');
+          }
+        }}
+        onStartEndgameWorld={
+          selectedWorldId !== 'world_endgame_world' &&
+          worlds.some((w) => w.id === 'world_endgame_world' && w.isUnlocked)
+            ? () => {
+                void handleSelectWorld('world_endgame_world', false);
+              }
+            : undefined
+        }
+      />
+
+      {/* ── Active Endgame World / Sovereign Gauntlet AI Match Arena ── */}
+      {activeLevel &&
+        (activeLevel.playMode === 'ai_game' ||
+          activeLevel.worldId === 'world_endgame_world' ||
+          activeLevel.worldId === 'world_sovereign_gauntlet') && (
+        <EndgameWorldArena
+          level={activeLevel as EndgameLevelItem}
+          nextLevel={(() => {
+            const idx = worldLevels.findIndex((l) => l.id === activeLevel.id);
+            return idx >= 0 && idx + 1 < worldLevels.length
+              ? (worldLevels[idx + 1] as EndgameLevelItem)
+              : null;
+          })()}
+          starRules={endgameStarRules}
+          user={user}
+          isGuest={isGuest}
+          onClose={() => setActiveLevel(null)}
+          onCompleted={(result) => {
+            setWorldLevels((prev) =>
+              prev.map((lvl) =>
+                lvl.id === result.levelId
+                  ? {
+                      ...lvl,
+                      userCompleted: true,
+                      userStars: Math.max(lvl.userStars || 0, result.starsEarned),
+                    }
+                  : lvl
+              )
+            );
+            if (typeof result.totalStars === 'number') setTotalStars(result.totalStars);
+            if (result.pointsAwarded > 0 && onPointsUpdated) {
+              onPointsUpdated(result.pointsAwarded);
+            }
+            if ((result.newlyUnlockedAchievements?.length || result.unlockedTitleName || result.xpAwarded) && onUserProgressUpdated) {
+              onUserProgressUpdated();
+            }
+            if (selectedWorldId) {
+              void api.getAdventureWorld(selectedWorldId).then((r) => setWorldLevels(r.levels));
+            }
+            void fetchOverview(true);
+          }}
+          onSelectNextLevel={(nextLvl) =>
+            setActiveLevel({ solutionMoves: [], ...nextLvl } as LevelData)
+          }
+          onToast={onToast}
+        />
+      )}
+
+      {/* ── Active Level Playable Modal / Overlay (Standard Puzzle Levels) ── */}
+      {activeLevel &&
+        activeLevel.playMode !== 'ai_game' &&
+        activeLevel.worldId !== 'world_endgame_world' &&
+        activeLevel.worldId !== 'world_sovereign_gauntlet' && (
         <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-950/80 p-3 backdrop-blur-md sm:items-center sm:p-6">
           <div className="relative my-auto flex max-h-[92vh] w-full max-w-4xl flex-col overflow-y-auto rounded-3xl border border-slate-700 bg-slate-900 text-white shadow-2xl">
             {/* Modal Header */}
@@ -825,149 +1022,591 @@ export const AdventureView: React.FC<AdventureViewProps> = ({
 
             <div className="flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-300">
               <span>World {currentWorldObj.worldNumber}: {currentWorldObj.title}</span>
-              <span className="text-amber-500">⭐ {currentWorldObj.userStars} / 15 Stars</span>
+              <span className="text-amber-500">
+                ⭐ {currentWorldObj.userStars} / {(currentWorldObj.levelsCount || 5) * 3} Stars
+              </span>
             </div>
           </div>
 
-          {/* World Banner Card */}
-          <div
-            className="relative overflow-hidden rounded-3xl p-6 text-white shadow-lg"
-            style={{
-              background: `linear-gradient(135deg, ${currentWorldObj.themeColor} 0%, #0f172a 100%)`,
-            }}
-          >
-            <div className="relative z-10 flex flex-col justify-between gap-4 md:flex-row md:items-center">
-              <div className="max-w-2xl">
-                <span className="text-[10px] font-black uppercase tracking-widest text-white/80">
-                  World {currentWorldObj.worldNumber} · {currentWorldObj.subtitle}
-                </span>
-                <h2 className="mt-1 text-2xl font-black sm:text-3xl">{currentWorldObj.title}</h2>
-                <p className="mt-2 text-xs text-white/90 sm:text-sm">{currentWorldObj.description}</p>
-              </div>
+          {currentWorldObj.id === 'world_endgame_world' ? (
+            /* ══ Dedicated Endgame World Map (5 Difficulty Ranks, 10 Sequential Levels) ══ */
+            (() => {
+              const totalLevels = Math.max(1, worldLevels.length);
+              const completedLevels = worldLevels.filter((l) => l.userCompleted).length;
+              const completionPct = Math.round((completedLevels / totalLevels) * 100);
+              const currentPlayable =
+                worldLevels.find((l, i) => !l.userCompleted && (i === 0 || worldLevels[i - 1]?.userCompleted)) ||
+                worldLevels[worldLevels.length - 1] ||
+                null;
+              const currentRankLabel = currentPlayable?.difficultyRank || 'Beginner';
 
-              {nextWorldObj && (
-                <div className="shrink-0">
-                  {nextWorldObj.isUnlocked ? (
-                    <button
-                      type="button"
-                      onClick={() => void handleSelectWorld(nextWorldObj.id)}
-                      className="inline-flex items-center gap-2 rounded-2xl bg-white px-4 py-2.5 text-xs font-black text-slate-900 shadow-lg transition hover:bg-slate-100"
-                    >
-                      <span>Next World: {nextWorldObj.title}</span>
-                      <ArrowRight className="h-4 w-4" />
-                    </button>
+              const rankSections: Array<{
+                rank: EndgameDifficultyRank;
+                subtitle: string;
+                accent: string;
+                badgeClass: string;
+              }> = [
+                {
+                  rank: 'Beginner',
+                  subtitle: 'King Activity, Opposition & Basic Rook Technique',
+                  accent: 'border-emerald-500/40 bg-emerald-500/5',
+                  badgeClass: 'bg-emerald-500 text-white',
+                },
+                {
+                  rank: 'Intermediate',
+                  subtitle: 'Minor Piece Coordination & Converting Advantages',
+                  accent: 'border-sky-500/40 bg-sky-500/5',
+                  badgeClass: 'bg-sky-500 text-white',
+                },
+                {
+                  rank: 'Expert',
+                  subtitle: 'Zugzwang, Distant Opposition & Lucena Bridge',
+                  accent: 'border-violet-500/40 bg-violet-500/5',
+                  badgeClass: 'bg-violet-500 text-white',
+                },
+                {
+                  rank: 'Master',
+                  subtitle: 'Complex Piece Endgames & Philidor Defensive Mastery',
+                  accent: 'border-amber-500/40 bg-amber-500/5',
+                  badgeClass: 'bg-amber-500 text-slate-950',
+                },
+                {
+                  rank: 'Grandmaster',
+                  subtitle: 'Deep Calculation & Ultimate Endgame Examination',
+                  accent: 'border-rose-500/40 bg-rose-500/5',
+                  badgeClass: 'bg-rose-500 text-white',
+                },
+              ];
+
+              return (
+                <div className="space-y-6">
+                  {/* Hero Endgame World Banner */}
+                  <div
+                    className={`relative overflow-hidden p-6 text-white shadow-xl ${
+                      isCartoon ? 'rounded-3xl border-2 border-cyan-400/40' : 'rounded-2xl border border-slate-700'
+                    }`}
+                    style={{
+                      background: isCartoon
+                        ? 'linear-gradient(135deg, #0E7490 0%, #312E81 55%, #1E1B4B 100%)'
+                        : 'linear-gradient(135deg, #0F172A 0%, #1E293B 60%, #164E63 100%)',
+                    }}
+                  >
+                    <div className="relative z-10 flex flex-col justify-between gap-6 lg:flex-row lg:items-center">
+                      <div className="max-w-2xl space-y-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="rounded-lg bg-cyan-400/20 px-2.5 py-1 text-[11px] font-black uppercase tracking-wider text-cyan-200">
+                            Endgame Training Campaign
+                          </span>
+                          <span className="rounded-lg bg-amber-400/20 px-2.5 py-1 text-[11px] font-black text-amber-200">
+                            Current Rank: {currentRankLabel}
+                          </span>
+                        </div>
+                        <h2 className="text-2xl font-black sm:text-3xl">{currentWorldObj.title}</h2>
+                        <p className="text-xs text-slate-200 sm:text-sm">{currentWorldObj.description}</p>
+
+                        {/* World Completion Bar */}
+                        <div className="pt-2 max-w-md space-y-1.5">
+                          <div className="flex items-center justify-between text-xs font-bold text-cyan-100 tabular-nums">
+                            <span>
+                              Progress: {completedLevels} / {totalLevels} Endgames Cleared
+                            </span>
+                            <span>{completionPct}%</span>
+                          </div>
+                          <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-950/60">
+                            <div
+                              className="h-full rounded-full bg-gradient-to-r from-cyan-400 via-sky-400 to-emerald-400 transition-all duration-300"
+                              style={{ width: `${completionPct}%` }}
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-col items-stretch gap-3 sm:flex-row lg:flex-col shrink-0">
+                        {currentPlayable && (
+                          <button
+                            type="button"
+                            onClick={() => handleStartLevel(currentPlayable)}
+                            className="flex min-h-[46px] items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-cyan-400 to-emerald-400 px-5 py-3 text-sm font-black text-slate-950 shadow-lg transition hover:scale-[1.02]"
+                          >
+                            <Play className="h-4 w-4 fill-slate-950" />
+                            <span>
+                              {completedLevels === totalLevels
+                                ? 'Replay Final Challenge'
+                                : `Continue Adventure · Level ${currentPlayable.levelNumber}`}
+                            </span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEndgameTutorialIsUnlock(false);
+                            setShowEndgameTutorial(true);
+                          }}
+                          className="flex min-h-[42px] items-center justify-center gap-2 rounded-xl border border-cyan-300/40 bg-slate-950/60 px-4 py-2 text-xs font-bold text-cyan-200 transition hover:bg-slate-900"
+                        >
+                          <BookOpen className="h-4 w-4" />
+                          <span>Endgame Guide &amp; Tips</span>
+                        </button>
+                        <div className="flex items-center justify-center gap-4 rounded-xl border border-white/15 bg-slate-950/50 px-4 py-2 text-xs font-bold text-slate-200">
+                          <span className="flex items-center gap-1 text-amber-300 tabular-nums">
+                            <Star className="h-4 w-4 fill-amber-400 text-amber-400" />
+                            {currentWorldObj.userStars} / {totalLevels * 3} Stars
+                          </span>
+                          <span>·</span>
+                          <span className="flex items-center gap-1 text-cyan-200">
+                            <Crown className="h-4 w-4" /> Title: Endgame Grandmaster
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* 5 Difficulty Sections */}
+                  {loadingLevels ? (
+                    <div className="flex justify-center py-12">
+                      <div className="h-8 w-8 animate-spin rounded-full border-2 border-cyan-500 border-t-transparent" />
+                    </div>
                   ) : (
-                    <div className="inline-flex items-center gap-1.5 rounded-2xl border border-white/25 bg-slate-950/50 px-3.5 py-2 text-xs font-bold text-white/90">
-                      <Lock className="h-3.5 w-3.5 text-amber-300" />
-                      {nextWorldObj.isPremium && totalStars >= nextWorldObj.requiredStars ? (
-                        <span>{nextWorldObj.title} (Pro)</span>
+                    <div className="space-y-5">
+                      {rankSections.map((sec) => {
+                        const secLevels = worldLevels.filter(
+                          (l) => (l.difficultyRank || 'Beginner') === sec.rank
+                        );
+                        if (secLevels.length === 0) return null;
+
+                        return (
+                          <div
+                            key={sec.rank}
+                            className={`rounded-3xl border p-4 sm:p-5 ${sec.accent} dark:bg-slate-900/50`}
+                          >
+                            <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-2.5">
+                                <span
+                                  className={`rounded-lg px-2.5 py-1 text-xs font-black uppercase tracking-wider ${sec.badgeClass}`}
+                                >
+                                  {sec.rank}
+                                </span>
+                                <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                                  {sec.subtitle}
+                                </span>
+                              </div>
+                              <span className="text-xs font-bold text-slate-500 dark:text-slate-400 tabular-nums">
+                                {secLevels.filter((l) => l.userCompleted).length} / {secLevels.length} Cleared
+                              </span>
+                            </div>
+
+                            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                              {secLevels.map((lvl) => {
+                                const globalIdx = worldLevels.findIndex((x) => x.id === lvl.id);
+                                const prevLvl = globalIdx > 0 ? worldLevels[globalIdx - 1] : null;
+                                const isAdminUser = user?.role === 'admin';
+                                const isUnlocked =
+                                  globalIdx === 0 || Boolean(prevLvl?.userCompleted) || isAdminUser;
+
+                                return (
+                                  <div
+                                    key={lvl.id}
+                                    className={`flex flex-col justify-between rounded-2xl border p-4 sm:p-5 transition-all ${
+                                      lvl.userCompleted
+                                        ? 'border-emerald-500/50 bg-white dark:border-emerald-500/40 dark:bg-slate-900'
+                                        : isUnlocked
+                                          ? 'border-slate-200 bg-white hover:border-cyan-400 hover:shadow-md dark:border-slate-700 dark:bg-slate-900'
+                                          : 'border-slate-200/60 bg-slate-100/60 opacity-65 dark:border-slate-800 dark:bg-slate-950/60'
+                                    }`}
+                                  >
+                                    <div>
+                                      <div className="flex items-center justify-between gap-2">
+                                        <div className="flex items-center gap-2">
+                                          <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-slate-900 text-xs font-black text-white dark:bg-white dark:text-slate-900">
+                                            {lvl.levelNumber}
+                                          </span>
+                                          <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-bold uppercase text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                                            AI: {lvl.aiDifficulty || sec.rank}
+                                          </span>
+                                          {lvl.objectiveType === 'defend' ? (
+                                            <span className="inline-flex items-center gap-1 rounded-md bg-sky-500/15 px-2 py-0.5 text-[10px] font-bold text-sky-600 dark:text-sky-300">
+                                              <Shield className="h-3 w-3" /> Defend
+                                            </span>
+                                          ) : (
+                                            <span className="inline-flex items-center gap-1 rounded-md bg-purple-500/15 px-2 py-0.5 text-[10px] font-bold text-purple-600 dark:text-purple-300">
+                                              <Target className="h-3 w-3" /> Win
+                                            </span>
+                                          )}
+                                        </div>
+
+                                        <div className="flex items-center gap-0.5">
+                                          {[1, 2, 3].map((starNum) => (
+                                            <Star
+                                              key={starNum}
+                                              className={`h-4 w-4 ${
+                                                starNum <= lvl.userStars
+                                                  ? 'fill-amber-400 text-amber-400'
+                                                  : 'text-slate-300 dark:text-slate-700'
+                                              }`}
+                                            />
+                                          ))}
+                                        </div>
+                                      </div>
+
+                                      <h4 className="mt-3 text-base font-black text-slate-900 dark:text-white">
+                                        {lvl.title}
+                                      </h4>
+                                      <p className="text-xs font-bold text-cyan-600 dark:text-cyan-400">
+                                        {lvl.concept}
+                                      </p>
+                                      <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-400">
+                                        {lvl.learningObjective}
+                                      </p>
+                                    </div>
+
+                                    <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3 dark:border-slate-800">
+                                      <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400 tabular-nums">
+                                        +{lvl.pointsReward} Pts · +{lvl.xpReward} XP
+                                      </div>
+
+                                      {isUnlocked ? (
+                                        <button
+                                          type="button"
+                                          onClick={() => handleStartLevel(lvl)}
+                                          className="flex min-h-[44px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 px-4 py-2 text-xs font-black text-white shadow transition hover:opacity-95"
+                                        >
+                                          <Swords className="h-3.5 w-3.5" />
+                                          <span>{lvl.userCompleted ? 'Replay Match' : 'Play Match'}</span>
+                                        </button>
+                                      ) : (
+                                        <span className="flex min-h-[44px] items-center gap-1 text-xs font-bold text-slate-400">
+                                          <Lock className="h-3.5 w-3.5" />
+                                          <span>Complete Level {lvl.levelNumber - 1}</span>
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })()
+          ) : currentWorldObj.id === 'world_sovereign_gauntlet' ? (
+            /* ══ Dedicated Final World Map: The Sovereign Gauntlet (3 Full Complete Games) ══ */
+            (() => {
+              const totalMatches = Math.max(1, worldLevels.length);
+              const clearedMatches = worldLevels.filter((l) => l.userCompleted).length;
+              const completionPct = Math.round((clearedMatches / totalMatches) * 100);
+              const nextTrial =
+                worldLevels.find((l, i) => !l.userCompleted && (i === 0 || worldLevels[i - 1]?.userCompleted)) ||
+                worldLevels[worldLevels.length - 1] ||
+                null;
+              const currentRank = nextTrial?.difficultyRank || 'Beginner';
+
+              return (
+                <div className="space-y-6">
+                  {/* Royal Crimson Championship Banner */}
+                  <div
+                    className={`relative overflow-hidden p-6 text-white shadow-xl ${
+                      isCartoon ? 'rounded-3xl border-2 border-rose-400/50' : 'rounded-2xl border border-slate-700'
+                    }`}
+                    style={{
+                      background: isCartoon
+                        ? 'linear-gradient(135deg, #9F1239 0%, #4C1D95 55%, #0F172A 100%)'
+                        : 'linear-gradient(135deg, #0F172A 0%, #4C0519 60%, #1E293B 100%)',
+                    }}
+                  >
+                    <div className="relative z-10 flex flex-col justify-between gap-6 lg:flex-row lg:items-center">
+                      <div className="max-w-2xl space-y-2">
+                        <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-rose-200">
+                          <span>Final World · 3 Full Classical Matches</span>
+                          <span aria-hidden="true">·</span>
+                          <span>Current Trial Rank: {currentRank}</span>
+                        </div>
+                        <h2 className="text-2xl font-black sm:text-3xl">{currentWorldObj.title}</h2>
+                        <p className="text-xs text-slate-200 sm:text-sm">{currentWorldObj.description}</p>
+
+                        <div className="pt-2 max-w-md space-y-1.5">
+                          <div className="flex items-center justify-between text-xs font-bold text-rose-100 tabular-nums">
+                            <span>
+                              Championship Progress: {clearedMatches} / {totalMatches} Trials Conquered
+                            </span>
+                            <span>{completionPct}%</span>
+                          </div>
+                          <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-950/60">
+                            <div
+                              className="h-full rounded-full bg-gradient-to-r from-rose-500 via-amber-400 to-emerald-400 transition-all duration-300"
+                              style={{ width: `${completionPct}%` }}
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-col items-stretch gap-3 sm:flex-row lg:flex-col shrink-0">
+                        {nextTrial && (
+                          <button
+                            type="button"
+                            onClick={() => handleStartLevel(nextTrial)}
+                            className="flex min-h-[46px] items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-amber-400 to-rose-500 px-5 py-3 text-sm font-black text-slate-950 shadow-lg transition hover:scale-[1.02]"
+                          >
+                            <Play className="h-4 w-4 fill-slate-950" />
+                            <span>
+                              {clearedMatches === totalMatches
+                                ? 'Replay Final Championship'
+                                : `Enter Trial ${nextTrial.levelNumber} · ${nextTrial.difficultyRank}`}
+                            </span>
+                          </button>
+                        )}
+                        <div className="flex items-center justify-center gap-4 rounded-xl border border-white/15 bg-slate-950/50 px-4 py-2 text-xs font-bold text-slate-200">
+                          <span className="flex items-center gap-1 text-amber-300 tabular-nums">
+                            <Star className="h-4 w-4 fill-amber-400 text-amber-400" />
+                            {currentWorldObj.userStars} / {totalMatches * 3} Stars
+                          </span>
+                          <span>·</span>
+                          <span className="flex items-center gap-1 text-rose-200">
+                            <Crown className="h-4 w-4" /> Title: Sovereign of the 64
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* 3 Full-Game Trial Cards (Beginner -> Master -> Grandmaster) */}
+                  {loadingLevels ? (
+                    <div className="flex justify-center py-12">
+                      <div className="h-8 w-8 animate-spin rounded-full border-2 border-rose-500 border-t-transparent" />
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
+                      {worldLevels.map((lvl, idx) => {
+                        const prevLvl = idx > 0 ? worldLevels[idx - 1] : null;
+                        const isAdminUser = user?.role === 'admin';
+                        const isUnlocked = idx === 0 || Boolean(prevLvl?.userCompleted) || isAdminUser;
+                        const tierTone =
+                          lvl.aiDifficulty === 'grandmaster'
+                            ? 'border-rose-500/50'
+                            : lvl.aiDifficulty === 'master'
+                              ? 'border-amber-500/50'
+                              : 'border-emerald-500/50';
+
+                        return (
+                          <div
+                            key={lvl.id}
+                            className={`flex flex-col justify-between rounded-2xl border p-5 transition-all ${
+                              lvl.userCompleted
+                                ? 'border-emerald-500/60 bg-white dark:border-emerald-500/40 dark:bg-slate-900'
+                                : isUnlocked
+                                  ? `${tierTone} bg-white hover:shadow-lg dark:bg-slate-900`
+                                  : 'border-slate-200/60 bg-slate-100/60 opacity-65 dark:border-slate-800 dark:bg-slate-950/60'
+                            }`}
+                          >
+                            <div>
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex items-center gap-2 text-xs font-bold text-slate-600 dark:text-slate-300">
+                                  <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-slate-900 text-xs font-black text-white dark:bg-white dark:text-slate-900">
+                                    {lvl.levelNumber}
+                                  </span>
+                                  <span>{lvl.difficultyRank || 'Championship'}</span>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="text-rose-600 dark:text-rose-400">Full Game</span>
+                                </div>
+
+                                <div className="flex items-center gap-0.5">
+                                  {[1, 2, 3].map((starNum) => (
+                                    <Star
+                                      key={starNum}
+                                      className={`h-4 w-4 ${
+                                        starNum <= lvl.userStars
+                                          ? 'fill-amber-400 text-amber-400'
+                                          : 'text-slate-300 dark:text-slate-700'
+                                      }`}
+                                    />
+                                  ))}
+                                </div>
+                              </div>
+
+                              <h4 className="mt-3 text-lg font-black text-slate-900 dark:text-white">
+                                {lvl.title}
+                              </h4>
+                              <p className="mt-0.5 text-xs font-bold text-rose-600 dark:text-rose-400">
+                                {lvl.concept}
+                              </p>
+                              <p className="mt-2 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                                {lvl.learningObjective}
+                              </p>
+                            </div>
+
+                            <div className="mt-5 border-t border-slate-100 pt-3.5 dark:border-slate-800">
+                              <div className="mb-3 flex items-center justify-between text-[11px] font-bold text-slate-500 dark:text-slate-400 tabular-nums">
+                                <span>Move 1 to Checkmate</span>
+                                <span>+{lvl.pointsReward} Pts · +{lvl.xpReward} XP</span>
+                              </div>
+
+                              {isUnlocked ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleStartLevel(lvl)}
+                                  className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-rose-600 to-amber-500 px-4 py-2.5 text-xs font-black text-white shadow transition hover:opacity-95"
+                                >
+                                  <Swords className="h-4 w-4" />
+                                  <span>{lvl.userCompleted ? 'Replay Full Match' : 'Play Full Match'}</span>
+                                </button>
+                              ) : (
+                                <div className="flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-slate-100 px-4 py-2.5 text-xs font-bold text-slate-400 dark:bg-slate-800">
+                                  <Lock className="h-3.5 w-3.5" />
+                                  <span>Defeat Trial {lvl.levelNumber - 1} First</span>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })()
+          ) : (
+            <>
+              {/* World Banner Card */}
+              <div
+                className="relative overflow-hidden rounded-3xl p-6 text-white shadow-lg"
+                style={{
+                  background: `linear-gradient(135deg, ${currentWorldObj.themeColor} 0%, #0f172a 100%)`,
+                }}
+              >
+                <div className="relative z-10 flex flex-col justify-between gap-4 md:flex-row md:items-center">
+                  <div className="max-w-2xl">
+                    <span className="text-[10px] font-black uppercase tracking-widest text-white/80">
+                      World {currentWorldObj.worldNumber} · {currentWorldObj.subtitle}
+                    </span>
+                    <h2 className="mt-1 text-2xl font-black sm:text-3xl">{currentWorldObj.title}</h2>
+                    <p className="mt-2 text-xs text-white/90 sm:text-sm">{currentWorldObj.description}</p>
+                  </div>
+
+                  {nextWorldObj && (
+                    <div className="shrink-0">
+                      {nextWorldObj.isUnlocked ? (
+                        <button
+                          type="button"
+                          onClick={() => void handleSelectWorld(nextWorldObj.id)}
+                          className="inline-flex items-center gap-2 rounded-2xl bg-white px-4 py-2.5 text-xs font-black text-slate-900 shadow-lg transition hover:bg-slate-100"
+                        >
+                          <span>Next World: {nextWorldObj.title}</span>
+                          <ArrowRight className="h-4 w-4" />
+                        </button>
                       ) : (
-                        <span className="tabular-nums">
-                          {totalStars}/{nextWorldObj.requiredStars} ⭐ for {nextWorldObj.title}
-                        </span>
+                        <div className="inline-flex items-center gap-1.5 rounded-2xl border border-white/25 bg-slate-950/50 px-3.5 py-2 text-xs font-bold text-white/90">
+                          <Lock className="h-3.5 w-3.5 text-amber-300" />
+                          {nextWorldObj.isPremium && totalStars >= nextWorldObj.requiredStars ? (
+                            <span>{nextWorldObj.title} (Pro)</span>
+                          ) : (
+                            <span className="tabular-nums">
+                              {totalStars}/{nextWorldObj.requiredStars} ⭐ for {nextWorldObj.title}
+                            </span>
+                          )}
+                        </div>
                       )}
                     </div>
                   )}
                 </div>
-              )}
-            </div>
-          </div>
-
-          {/* Levels Progression List */}
-          {loadingLevels ? (
-            <div className="flex justify-center py-12">
-              <div className="h-8 w-8 animate-spin rounded-full border-2 border-pink-500 border-t-transparent" />
-            </div>
-          ) : (
-            <div className="space-y-4">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                World Levels ({worldLevels.length})
-              </h3>
-
-              <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
-                {worldLevels.map((lvl, idx) => {
-                  // Level is unlocked if it's the first level or previous level was completed
-                  const prevLvl = idx > 0 ? worldLevels[idx - 1] : null;
-                  const isLevelUnlocked = idx === 0 || Boolean(prevLvl?.userCompleted);
-
-                  return (
-                    <div
-                      key={lvl.id}
-                      className={`relative flex flex-col justify-between rounded-2xl border p-5 transition-all ${
-                        lvl.userCompleted
-                          ? 'border-emerald-500/50 bg-emerald-50/20 dark:border-emerald-500/40 dark:bg-emerald-950/10'
-                          : isLevelUnlocked
-                          ? 'border-slate-200 bg-white hover:border-pink-400 hover:shadow-md dark:border-slate-800 dark:bg-slate-900'
-                          : 'border-slate-200/50 bg-slate-50/50 opacity-60 dark:border-slate-800/50 dark:bg-slate-900/50'
-                      }`}
-                    >
-                      <div>
-                        {/* Top: Level Badge + Stars */}
-                        <div className="flex items-center justify-between">
-                          <span className="flex h-7 w-7 items-center justify-center rounded-xl bg-slate-900 text-xs font-black text-white dark:bg-white dark:text-slate-900">
-                            {lvl.levelNumber}
-                          </span>
-
-                          <div className="flex items-center gap-1 text-amber-400">
-                            {[1, 2, 3].map((starNum) => (
-                              <Star
-                                key={starNum}
-                                className={`h-4 w-4 ${
-                                  starNum <= lvl.userStars
-                                    ? 'fill-amber-400 text-amber-400'
-                                    : 'text-slate-300 dark:text-slate-700'
-                                }`}
-                              />
-                            ))}
-                          </div>
-                        </div>
-
-                        {/* Title & Concept */}
-                        <h4 className="mt-3 text-base font-bold text-slate-900 dark:text-white">
-                          {lvl.title}
-                        </h4>
-                        <p className="text-xs font-semibold text-pink-600 dark:text-pink-400">
-                          {lvl.concept}
-                        </p>
-                        <p className="mt-2 line-clamp-2 text-xs text-slate-500 dark:text-slate-400">
-                          {lvl.learningObjective}
-                        </p>
-                      </div>
-
-                      {/* Bottom Rewards & CTA */}
-                      <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800">
-                        <div className="flex items-center justify-between">
-                          <div className="flex items-center gap-2 text-[11px] font-bold text-slate-500 dark:text-slate-400">
-                            <span>+{lvl.pointsReward} Pts</span>
-                            <span>·</span>
-                            <span>+{lvl.xpReward} XP</span>
-                          </div>
-
-                          {isLevelUnlocked ? (
-                            <button
-                              type="button"
-                              onClick={() => handleStartLevel(lvl)}
-                              className="flex items-center gap-1 rounded-xl bg-slate-900 px-3.5 py-1.5 text-xs font-bold text-white shadow-xs transition hover:bg-slate-800 dark:bg-white dark:text-slate-900 dark:hover:bg-slate-100"
-                            >
-                              <Play className="h-3 w-3 fill-current" />
-                              <span>{lvl.userCompleted ? 'Replay' : 'Play'}</span>
-                            </button>
-                          ) : (
-                            <span className="flex items-center gap-1 text-xs font-semibold text-slate-400">
-                              <Lock className="h-3 w-3" /> Locked
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
               </div>
-            </div>
+
+              {/* Levels Progression List */}
+              {loadingLevels ? (
+                <div className="flex justify-center py-12">
+                  <div className="h-8 w-8 animate-spin rounded-full border-2 border-pink-500 border-t-transparent" />
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                    World Levels ({worldLevels.length})
+                  </h3>
+
+                  <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+                    {worldLevels.map((lvl, idx) => {
+                      const prevLvl = idx > 0 ? worldLevels[idx - 1] : null;
+                      const isAdminUser = user?.role === 'admin';
+                      const isLevelUnlocked = idx === 0 || Boolean(prevLvl?.userCompleted) || isAdminUser;
+
+                      return (
+                        <div
+                          key={lvl.id}
+                          className={`relative flex flex-col justify-between rounded-2xl border p-5 transition-all ${
+                            lvl.userCompleted
+                              ? 'border-emerald-500/50 bg-emerald-50/20 dark:border-emerald-500/40 dark:bg-emerald-950/10'
+                              : isLevelUnlocked
+                              ? 'border-slate-200 bg-white hover:border-pink-400 hover:shadow-md dark:border-slate-800 dark:bg-slate-900'
+                              : 'border-slate-200/50 bg-slate-50/50 opacity-60 dark:border-slate-800/50 dark:bg-slate-900/50'
+                          }`}
+                        >
+                          <div>
+                            <div className="flex items-center justify-between">
+                              <span className="flex h-7 w-7 items-center justify-center rounded-xl bg-slate-900 text-xs font-black text-white dark:bg-white dark:text-slate-900">
+                                {lvl.levelNumber}
+                              </span>
+
+                              <div className="flex items-center gap-1 text-amber-400">
+                                {[1, 2, 3].map((starNum) => (
+                                  <Star
+                                    key={starNum}
+                                    className={`h-4 w-4 ${
+                                      starNum <= lvl.userStars
+                                        ? 'fill-amber-400 text-amber-400'
+                                        : 'text-slate-300 dark:text-slate-700'
+                                    }`}
+                                  />
+                                ))}
+                              </div>
+                            </div>
+
+                            <h4 className="mt-3 text-base font-bold text-slate-900 dark:text-white">
+                              {lvl.title}
+                            </h4>
+                            <p className="text-xs font-semibold text-pink-600 dark:text-pink-400">
+                              {lvl.concept}
+                            </p>
+                            <p className="mt-2 line-clamp-2 text-xs text-slate-500 dark:text-slate-400">
+                              {lvl.learningObjective}
+                            </p>
+                          </div>
+
+                          <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800">
+                            <div className="flex items-center justify-between">
+                              <div className="flex items-center gap-2 text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                                <span>+{lvl.pointsReward} Pts</span>
+                                <span>·</span>
+                                <span>+{lvl.xpReward} XP</span>
+                              </div>
+
+                              {isLevelUnlocked ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleStartLevel(lvl)}
+                                  className="flex items-center gap-1 rounded-xl bg-slate-900 px-3.5 py-1.5 text-xs font-bold text-white shadow-xs transition hover:bg-slate-800 dark:bg-white dark:text-slate-900 dark:hover:bg-slate-100"
+                                >
+                                  <Play className="h-3 w-3 fill-current" />
+                                  <span>{lvl.userCompleted ? 'Replay' : 'Play'}</span>
+                                </button>
+                              ) : (
+                                <span className="flex items-center gap-1 text-xs font-semibold text-slate-400">
+                                  <Lock className="h-3 w-3" /> Locked
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </>
           )}
         </div>
       ) : (
-        /* ── All 6 Worlds Gallery ── */
+        /* ── All Worlds Gallery ── */
         <div className="space-y-4">
           <div className="flex items-center justify-between">
             <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
@@ -1004,12 +1643,18 @@ export const AdventureView: React.FC<AdventureViewProps> = ({
                       {isLocked ? (
                         <span className="flex items-center gap-1 text-xs font-bold text-amber-500">
                           <Lock className="h-3.5 w-3.5" />
-                          {w.isPremium ? 'Pro World' : `Need ${w.requiredStars} ⭐`}
+                          {w.id === 'world_sovereign_gauntlet'
+                            ? 'Clear Endgame World'
+                            : w.isPremium
+                              ? 'Pro World'
+                              : `Need ${w.requiredStars} ⭐`}
                         </span>
                       ) : (
                         <span className="flex items-center gap-1 text-xs font-bold text-amber-400">
                           <Star className="h-3.5 w-3.5 fill-amber-400" />
-                          <span>{w.userStars} / 15</span>
+                          <span>
+                            {w.userStars} / {(w.levelsCount || 5) * 3}
+                          </span>
                         </span>
                       )}
                     </div>
@@ -1055,7 +1700,11 @@ export const AdventureView: React.FC<AdventureViewProps> = ({
                         ) : (
                           <div className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-slate-100 py-2.5 text-xs font-semibold text-slate-400 dark:bg-slate-800">
                             <Lock className="h-3.5 w-3.5" />
-                            <span>Collect {w.requiredStars} Stars to Enter</span>
+                            <span>
+                              {w.id === 'world_sovereign_gauntlet'
+                                ? 'Complete Endgame World to Enter'
+                                : `Collect ${w.requiredStars} Stars to Enter`}
+                            </span>
                           </div>
                         )
                       ) : (

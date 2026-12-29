@@ -32,6 +32,14 @@ export const DEFAULT_ACHIEVEMENTS: Achievement[] = [
   { id: 'quiz_perfect', title: 'Theory Scholar', description: 'Score 100% on any opening quiz.', xpBonus: 150, unlocked: false },
   { id: 'ai_victory', title: 'Engine Slayer', description: 'Defeat the AI opponent in a full practice game.', xpBonus: 200, unlocked: false },
   { id: 'mastery_100', title: 'Opening Master', description: 'Reach 90%+ mastery in any opening.', xpBonus: 250, unlocked: false },
+  { id: 'eg_apprentice', title: 'Endgame Apprentice', description: 'Complete your first challenge in Endgame World.', xpBonus: 75, unlocked: false },
+  { id: 'eg_pawn_master', title: 'Pawn Master', description: 'Master Basic King & Pawn and Advanced Pawn Structure endgames.', xpBonus: 120, unlocked: false },
+  { id: 'eg_rook_specialist', title: 'Rook Specialist', description: 'Conquer both Rook Endgame Introduction and Advanced Rook Endgames.', xpBonus: 150, unlocked: false },
+  { id: 'eg_expert', title: 'Endgame Expert', description: 'Complete all levels through the Expert rank in Endgame World.', xpBonus: 200, unlocked: false },
+  { id: 'eg_master_defender', title: 'Master Defender', description: 'Hold a fortress or escape to victory in Defensive Endgame Mastery.', xpBonus: 250, unlocked: false },
+  { id: 'eg_gm_champion', title: 'Grandmaster Endgame Champion', description: 'Defeat both Grandmaster-rank challenges in Endgame World.', xpBonus: 350, unlocked: false },
+  { id: 'eg_world_conqueror', title: 'Endgame World Conqueror', description: 'Complete all 10 levels in Endgame World and earn the Endgame Grandmaster title.', xpBonus: 500, unlocked: false },
+  { id: 'sg_gauntlet_victor', title: 'Sovereign Gauntlet Champion', description: 'Conquer all three full-game trials in The Sovereign Gauntlet (Beginner, Master & Grandmaster).', xpBonus: 750, unlocked: false },
 ];
 
 export const DEFAULT_POINT_RULES: Omit<PointRule, 'updatedAt'>[] = [

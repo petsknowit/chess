@@ -1,4 +1,5 @@
 import { Chess, type Move } from 'chess.js';
+import type { EngineDifficulty } from '../chess/types.ts';
 
 const PIECE_VALUES: Record<string, number> = {
   p: 100,
@@ -18,6 +19,17 @@ const PST_PAWN = [
   0,  0,  0, 24, 24,  0,  0,  0,
   5, -5,-10,  0,  0,-10, -5,  5,
   5, 10, 10,-20,-20, 10, 10,  5,
+  0,  0,  0,  0,  0,  0,  0,  0,
+];
+
+const PST_PAWN_ENDGAME = [
+  0,  0,  0,  0,  0,  0,  0,  0,
+  80, 80, 80, 80, 80, 80, 80, 80,
+  50, 50, 50, 50, 50, 50, 50, 50,
+  30, 30, 30, 30, 30, 30, 30, 30,
+  18, 18, 18, 22, 22, 18, 18, 18,
+  8,  8,  8,  10, 10, 8,  8,  8,
+  0,  0,  0,  0,  0,  0,  0,  0,
   0,  0,  0,  0,  0,  0,  0,  0,
 ];
 
@@ -76,56 +88,215 @@ const PST_KING = [
   20, 30, 10,  0,  0, 10, 30, 20,
 ];
 
-function getPst(type: string, row: number, col: number, color: 'w' | 'b'): number {
+const PST_KING_ENDGAME = [
+ -40,-30,-20,-15,-15,-20,-30,-40,
+ -25,-10,  5, 10, 10,  5,-10,-25,
+ -15, 10, 24, 30, 30, 24, 10,-15,
+ -10, 15, 32, 42, 42, 32, 15,-10,
+ -10, 15, 32, 42, 42, 32, 15,-10,
+ -15, 10, 22, 28, 28, 22, 10,-15,
+ -25,-10,  5,  8,  8,  5,-10,-25,
+ -40,-30,-20,-15,-15,-20,-30,-40,
+];
+
+function getPst(type: string, row: number, col: number, color: 'w' | 'b', endgameWeight: number): number {
   const idx = color === 'w' ? row * 8 + col : (7 - row) * 8 + col;
   switch (type) {
-    case 'p': return PST_PAWN[idx];
-    case 'n': return PST_KNIGHT[idx];
-    case 'b': return PST_BISHOP[idx];
-    case 'r': return PST_ROOK[idx];
-    case 'q': return PST_QUEEN[idx];
-    case 'k': return PST_KING[idx];
-    default: return 0;
+    case 'p':
+      return PST_PAWN[idx] * (1 - endgameWeight) + PST_PAWN_ENDGAME[idx] * endgameWeight;
+    case 'n':
+      return PST_KNIGHT[idx];
+    case 'b':
+      return PST_BISHOP[idx];
+    case 'r':
+      return PST_ROOK[idx];
+    case 'q':
+      return PST_QUEEN[idx];
+    case 'k':
+      return PST_KING[idx] * (1 - endgameWeight) + PST_KING_ENDGAME[idx] * endgameWeight;
+    default:
+      return 0;
   }
 }
 
-function evaluateBoard(chess: Chess): number {
+function evaluateBoard(chess: Chess, plyFromRoot = 0): number {
   if (chess.isCheckmate()) {
-    return chess.turn() === 'w' ? -99999 : 99999;
+    const mateScore = 99000 - plyFromRoot * 50;
+    return chess.turn() === 'w' ? -mateScore : mateScore;
   }
-  if (chess.isDraw() || chess.isStalemate() || chess.isThreefoldRepetition()) {
+  if (chess.isDraw() || chess.isStalemate() || chess.isThreefoldRepetition() || chess.isInsufficientMaterial()) {
     return 0;
   }
+
   const board = chess.board();
+  let nonPawnMaterial = 0;
+  let wKing: { r: number; c: number } | null = null;
+  let bKing: { r: number; c: number } | null = null;
+  const wPawns: { r: number; c: number }[] = [];
+  const bPawns: { r: number; c: number }[] = [];
+  const wRooks: { r: number; c: number }[] = [];
+  const bRooks: { r: number; c: number }[] = [];
+
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      const piece = board[r][c];
+      if (!piece) continue;
+      if (piece.type !== 'k' && piece.type !== 'p') {
+        nonPawnMaterial += PIECE_VALUES[piece.type];
+      }
+      if (piece.type === 'k') {
+        if (piece.color === 'w') wKing = { r, c };
+        else bKing = { r, c };
+      } else if (piece.type === 'p') {
+        if (piece.color === 'w') wPawns.push({ r, c });
+        else bPawns.push({ r, c });
+      } else if (piece.type === 'r') {
+        if (piece.color === 'w') wRooks.push({ r, c });
+        else bRooks.push({ r, c });
+      }
+    }
+  }
+
+  // Full middlegame >= 3200 non-pawn material; pure endgame <= 1600
+  const endgameWeight = Math.max(0, Math.min(1, (3200 - nonPawnMaterial) / 2400));
+
   let score = 0;
   for (let r = 0; r < 8; r++) {
     for (let c = 0; c < 8; c++) {
       const piece = board[r][c];
       if (!piece) continue;
-      const val = PIECE_VALUES[piece.type] + getPst(piece.type, r, c, piece.color);
+      const val = PIECE_VALUES[piece.type] + getPst(piece.type, r, c, piece.color, endgameWeight);
       score += piece.color === 'w' ? val : -val;
     }
   }
-  return score;
+
+  // Endgame positional heuristics: passed pawns, rook behind passer, king proximity & opposition
+  if (endgameWeight > 0.15) {
+    for (const wp of wPawns) {
+      const isPassed = !bPawns.some((bp) => Math.abs(bp.c - wp.c) <= 1 && bp.r < wp.r);
+      if (isPassed) {
+        const rankFromBottom = 7 - wp.r; // 1..6
+        const passedBonus = [0, 15, 25, 42, 70, 115, 195, 0][rankFromBottom] || 20;
+        score += passedBonus * endgameWeight;
+        if (wKing) {
+          const dist = Math.max(Math.abs(wKing.r - wp.r), Math.abs(wKing.c - wp.c));
+          score += (5 - dist) * 7 * endgameWeight;
+          if (wKing.r < wp.r && Math.abs(wKing.c - wp.c) <= 1) {
+            score += 18 * endgameWeight; // King in front of passed pawn
+          }
+        }
+        if (bKing) {
+          const enemyDist = Math.max(Math.abs(bKing.r - wp.r), Math.abs(bKing.c - wp.c));
+          score += enemyDist * 6 * endgameWeight;
+        }
+        for (const wr of wRooks) {
+          if (wr.c === wp.c && wr.r > wp.r) score += 28 * endgameWeight; // Rook behind passed pawn
+        }
+      }
+    }
+
+    for (const bp of bPawns) {
+      const isPassed = !wPawns.some((wp) => Math.abs(wp.c - bp.c) <= 1 && wp.r > bp.r);
+      if (isPassed) {
+        const rankFromTop = bp.r; // 1..6
+        const passedBonus = [0, 15, 25, 42, 70, 115, 195, 0][rankFromTop] || 20;
+        score -= passedBonus * endgameWeight;
+        if (bKing) {
+          const dist = Math.max(Math.abs(bKing.r - bp.r), Math.abs(bKing.c - bp.c));
+          score -= (5 - dist) * 7 * endgameWeight;
+          if (bKing.r > bp.r && Math.abs(bKing.c - bp.c) <= 1) {
+            score -= 18 * endgameWeight;
+          }
+        }
+        if (wKing) {
+          const enemyDist = Math.max(Math.abs(wKing.r - bp.r), Math.abs(wKing.c - bp.c));
+          score -= enemyDist * 6 * endgameWeight;
+        }
+        for (const br of bRooks) {
+          if (br.c === bp.c && br.r < bp.r) score -= 28 * endgameWeight;
+        }
+      }
+    }
+
+    // Encourage pushing losing King to the edge when materially ahead in low-piece endgames
+    if (wKing && bKing && Math.abs(score) > 250) {
+      const kingDist = Math.abs(wKing.r - bKing.r) + Math.abs(wKing.c - bKing.c);
+      if (score > 250) {
+        const bEdge = Math.max(Math.abs(3.5 - bKing.r), Math.abs(3.5 - bKing.c));
+        score += bEdge * 10 * endgameWeight + (14 - kingDist) * 4 * endgameWeight;
+      } else if (score < -250) {
+        const wEdge = Math.max(Math.abs(3.5 - wKing.r), Math.abs(3.5 - wKing.c));
+        score -= wEdge * 10 * endgameWeight + (14 - kingDist) * 4 * endgameWeight;
+      }
+    }
+  }
+
+  return Math.round(score);
 }
 
 function orderMoves(moves: Move[]): Move[] {
   return moves.sort((a, b) => {
-    const scoreA = (a.captured ? PIECE_VALUES[a.captured] * 10 - PIECE_VALUES[a.piece] : 0) + (a.promotion ? 800 : 0) + (a.san.includes('+') ? 40 : 0);
-    const scoreB = (b.captured ? PIECE_VALUES[b.captured] * 10 - PIECE_VALUES[b.piece] : 0) + (b.promotion ? 800 : 0) + (b.san.includes('+') ? 40 : 0);
+    const scoreA =
+      (a.captured ? PIECE_VALUES[a.captured] * 10 - PIECE_VALUES[a.piece] : 0) +
+      (a.promotion ? 900 : 0) +
+      (a.san.includes('+') ? 55 : 0);
+    const scoreB =
+      (b.captured ? PIECE_VALUES[b.captured] * 10 - PIECE_VALUES[b.piece] : 0) +
+      (b.promotion ? 900 : 0) +
+      (b.san.includes('+') ? 55 : 0);
     return scoreB - scoreA;
   });
 }
 
-function negamax(chess: Chess, depth: number, alpha: number, beta: number, color: number): number {
-  if (depth === 0 || chess.isGameOver()) {
-    return color * evaluateBoard(chess);
+function quiescence(
+  chess: Chess,
+  alpha: number,
+  beta: number,
+  color: number,
+  qDepth: number,
+  plyFromRoot: number
+): number {
+  const standPat = color * evaluateBoard(chess, plyFromRoot);
+  if (qDepth <= 0 || chess.isGameOver()) return standPat;
+  if (standPat >= beta) return beta;
+  if (standPat > alpha) alpha = standPat;
+
+  const tacticalMoves = orderMoves(
+    chess.moves({ verbose: true }).filter((m) => Boolean(m.captured || m.promotion))
+  );
+  for (const m of tacticalMoves) {
+    chess.move(m);
+    const score = -quiescence(chess, -beta, -alpha, -color, qDepth - 1, plyFromRoot + 1);
+    chess.undo();
+    if (score >= beta) return beta;
+    if (score > alpha) alpha = score;
+  }
+  return alpha;
+}
+
+function negamax(
+  chess: Chess,
+  depth: number,
+  alpha: number,
+  beta: number,
+  color: number,
+  qDepth: number,
+  plyFromRoot: number,
+  deadlineMs: number
+): number {
+  if (chess.isGameOver()) {
+    return color * evaluateBoard(chess, plyFromRoot);
+  }
+  if (depth <= 0 || Date.now() > deadlineMs) {
+    return qDepth > 0
+      ? quiescence(chess, alpha, beta, color, qDepth, plyFromRoot)
+      : color * evaluateBoard(chess, plyFromRoot);
   }
   const moves = orderMoves(chess.moves({ verbose: true }));
   let best = -Infinity;
   for (const m of moves) {
     chess.move(m);
-    const score = -negamax(chess, depth - 1, -beta, -alpha, -color);
+    const score = -negamax(chess, depth - 1, -beta, -alpha, -color, qDepth, plyFromRoot + 1, deadlineMs);
     chess.undo();
     if (score > best) best = score;
     if (score > alpha) alpha = score;
@@ -134,10 +305,18 @@ function negamax(chess: Chess, depth: number, alpha: number, beta: number, color
   return best;
 }
 
+function countTotalPieces(chess: Chess): number {
+  let n = 0;
+  for (const row of chess.board()) {
+    for (const sq of row) if (sq) n++;
+  }
+  return n;
+}
+
 interface WorkerRequest {
   id: string;
   fen: string;
-  difficulty: 'beginner' | 'easy' | 'intermediate' | 'advanced' | 'expert';
+  difficulty: EngineDifficulty;
   bookMoves?: string[];
   depthOverride?: number;
 }
@@ -165,6 +344,7 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
           bestMove: match.san,
           from: match.from,
           to: match.to,
+          promotion: match.promotion,
           evalCp,
           source: 'opening_book',
           alternatives: bookMoves.slice(0, 3).map((san) => ({ san, evalCp })),
@@ -173,56 +353,76 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
       }
     }
 
-    const depthMap = {
+    const totalPieces = countTotalPieces(chess);
+    const depthMap: Record<EngineDifficulty, number> = {
       beginner: 1,
       easy: 1,
       intermediate: 2,
       advanced: 3,
       expert: 3,
+      master: legalMoves.length <= 28 ? 4 : 3,
+      grandmaster: totalPieces <= 10 && legalMoves.length <= 24 ? 5 : legalMoves.length <= 32 ? 4 : 3,
     };
-    const noiseMap = {
-      beginner: 220,
+    const qDepthMap: Record<EngineDifficulty, number> = {
+      beginner: 0,
+      easy: 0,
+      intermediate: 0,
+      advanced: 1,
+      expert: 2,
+      master: 3,
+      grandmaster: 4,
+    };
+    const noiseMap: Record<EngineDifficulty, number> = {
+      beginner: 210,
       easy: 110,
       intermediate: 35,
       advanced: 8,
       expert: 0,
+      master: 0,
+      grandmaster: 0,
     };
 
     const baseDepth = depthMap[difficulty] ?? 2;
     const depth =
       typeof depthOverride === 'number' && depthOverride >= 1
-        ? Math.min(4, Math.max(1, Math.min(baseDepth, Math.round(depthOverride))))
+        ? Math.min(5, Math.max(1, Math.min(baseDepth, Math.round(depthOverride))))
         : baseDepth;
+    const qDepth = qDepthMap[difficulty] ?? 0;
     const noise = noiseMap[difficulty] ?? 30;
     const color = chess.turn() === 'w' ? 1 : -1;
+    const deadlineMs = Date.now() + (difficulty === 'grandmaster' ? 1800 : difficulty === 'master' ? 1400 : 1000);
 
-    const scored: { move: Move; score: number }[] = [];
+    const scored: { move: Move; rawScore: number; noisyScore: number }[] = [];
     for (const m of legalMoves) {
       chess.move(m);
-      const raw = -negamax(chess, Math.max(0, depth - 1), -Infinity, Infinity, -color);
+      const raw = -negamax(chess, Math.max(0, depth - 1), -Infinity, Infinity, -color, qDepth, 1, deadlineMs);
       chess.undo();
       const jitter = noise > 0 ? (Math.random() - 0.5) * noise : 0;
-      scored.push({ move: m, score: raw + jitter });
+      scored.push({ move: m, rawScore: raw, noisyScore: raw + jitter });
     }
 
-    scored.sort((a, b) => b.score - a.score);
+    scored.sort((a, b) => b.noisyScore - a.noisyScore);
     const pick =
       difficulty === 'beginner' && scored.length > 2
         ? scored[Math.floor(Math.random() * Math.min(4, scored.length))]
         : scored[0];
 
-    const whiteEvalCp = Math.round(color * scored[0].score);
+    const bestTrue = [...scored].sort((a, b) => b.rawScore - a.rawScore);
+    const whiteEvalCp = Math.round(color * bestTrue[0].rawScore);
 
     self.postMessage({
       id,
       bestMove: pick.move.san,
       from: pick.move.from,
       to: pick.move.to,
+      promotion: pick.move.promotion,
       evalCp: whiteEvalCp,
       source: 'engine',
-      alternatives: scored.slice(0, 3).map((s) => ({
+      alternatives: bestTrue.slice(0, 3).map((s) => ({
         san: s.move.san,
-        evalCp: Math.round(color * s.score),
+        from: s.move.from,
+        to: s.move.to,
+        evalCp: Math.round(color * s.rawScore),
       })),
     });
   } catch (err) {

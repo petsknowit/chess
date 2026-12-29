@@ -640,6 +640,7 @@ export default function App() {
     <AppearanceProvider preferences={user.preferences} subscription={user.subscription} role={user.role}>
     <FeatureUnlockProvider
       userId={user.id}
+      role={user.role}
       subscription={user.subscription}
       pointsHint={pointsSummary?.balance ?? null}
       isGuest={isGuest}
@@ -1002,6 +1003,14 @@ export default function App() {
               setCheckoutPlan('annual');
             }}
             onPointsUpdated={(_newBal) => void refreshPoints()}
+            onUserProgressUpdated={() => {
+              void refreshPoints();
+              if (!isGuest) {
+                void academyApi.restoreSession().then((res) => {
+                  if (res.authenticated && res.user) setUser(res.user);
+                }).catch(() => undefined);
+              }
+            }}
             onToast={(msg) => {
               setPointsToast(msg);
               window.setTimeout(() => setPointsToast(null), 3500);

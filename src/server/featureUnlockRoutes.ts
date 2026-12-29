@@ -155,6 +155,7 @@ export function createFeatureUnlockRouter(deps: FeatureUnlockRouterDeps): Router
       ownedIds: Array.from(ownedSet),
       pointsBalance,
       streakFreezeCost: STREAK_FREEZE_COST_PTS,
+      isAdmin,
     });
   });
 
@@ -170,7 +171,7 @@ export function createFeatureUnlockRouter(deps: FeatureUnlockRouterDeps): Router
       return;
     }
     const gate = mapGateRow(gateRow);
-    if (!gate.locked) {
+    if (!gate.locked || req.userRole === 'admin') {
       res.json({ ok: true, alreadyUnlocked: true });
       return;
     }

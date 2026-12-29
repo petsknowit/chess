@@ -16,6 +16,9 @@ export type BoardThemeId =
 export type PieceStyleId = 'staunton' | 'neo' | 'classic_serif' | 'cartoon';
 export type AppearanceMode = 'classic' | 'cartoon';
 export type DifficultyLevel = 'beginner' | 'easy' | 'intermediate' | 'advanced' | 'expert';
+export type EndgameDifficultyRank = 'Beginner' | 'Intermediate' | 'Expert' | 'Master' | 'Grandmaster';
+export type EndgameAiDifficulty = 'beginner' | 'intermediate' | 'expert' | 'master' | 'grandmaster';
+export type EngineDifficulty = DifficultyLevel | EndgameAiDifficulty;
 export type ColorSide = 'w' | 'b';
 
 export interface BoardArrow {
@@ -984,5 +987,27 @@ export interface AdminUserRow {
   lastSeenAt: string;
   adminNotes: string;
 }
+
+export interface EndgameBriefing {
+  endgameType: string;
+  concepts: string[];
+  goal: string;
+  commonMistakes: string[];
+  tips: string[];
+}
+
+export interface EndgamePostGameNotes {
+  goodPlayNote: string;
+  watchOutNote: string;
+  nextLevelPrep: string;
+}
+
+export interface EndgameStarRules {
+  twoStarMaxHints: number;
+  threeStarMaxHints: number;
+  twoStarMinAccuracy: number;
+  threeStarMinAccuracy: number;
+}
+
 
 

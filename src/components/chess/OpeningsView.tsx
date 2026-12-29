@@ -1616,7 +1616,9 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
   }
 
   // Active Opening Workspace (Learn + Memory Trainer + Quiz)
-  const isVariationLocked = Boolean(selectedVariation?.premium && user.subscription !== 'premium');
+  const isVariationLocked = Boolean(
+    selectedVariation?.premium && user.subscription !== 'premium' && user.role !== 'admin'
+  );
   const currentQuiz = selectedOpening.quizzes[quizIdx];
   const liveLegalMoves = new Chess(currentFen).moves();
 
@@ -1892,7 +1894,7 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
               >
                 {selectedOpening.variations.map((v) => {
                   const done = user.mastery[selectedOpening.id]?.variationsCompleted.includes(v.id);
-                  const locked = v.premium && user.subscription !== 'premium';
+                  const locked = v.premium && user.subscription !== 'premium' && user.role !== 'admin';
                   return (
                     <option key={v.id} value={v.id}>
                       {locked ? '[Pro] ' : done ? '✓ ' : ''}
@@ -1923,7 +1925,9 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
                   }`}
                 >
                   {done && <CheckCircle2 className="h-3.5 w-3.5 text-[#22C55E]" />}
-                  {v.premium && user.subscription !== 'premium' && <Lock className="h-3.5 w-3.5 text-[#E5B85C]" />}
+                  {v.premium && user.subscription !== 'premium' && user.role !== 'admin' && (
+                    <Lock className="h-3.5 w-3.5 text-[#E5B85C]" />
+                  )}
                   <span className="font-semibold">{v.name}</span>
                   <span className="font-mono text-[10px] opacity-70">{v.eco}</span>
                 </button>

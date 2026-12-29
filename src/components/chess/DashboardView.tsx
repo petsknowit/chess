@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Activity,
   ArrowRight,
@@ -6,15 +6,22 @@ import {
   BarChart3,
   BookOpen,
   Bot,
+  Calendar,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Compass,
   Flame,
   Gift,
   GraduationCap,
+  Lock,
   MapPin,
   Palette,
   Play,
   Puzzle,
   RefreshCw,
+  RotateCcw,
   Sparkles,
   Target,
   TrendingUp,
@@ -55,15 +62,73 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ user, openings, on
     openings.find((o) => (user.mastery[o.id]?.masteryScore ?? 0) < 85) ||
     openings[0];
 
-  const activityMap = new Map(user.activityLog.map((a) => [a.date, a.xp]));
-  const last14 = Array.from({ length: 14 }, (_, i) => {
-    const d = new Date();
-    d.setUTCDate(d.getUTCDate() - (13 - i));
-    const iso = d.toISOString().slice(0, 10);
-    return { iso, label: d.toLocaleDateString('en-US', { weekday: 'narrow' }), xp: activityMap.get(iso) || 0 };
-  });
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const [selectedCalendarIso, setSelectedCalendarIso] = useState<string>(todayIso);
+  const [openingFilter, setOpeningFilter] = useState<'all' | 'in_progress' | 'mastered'>('all');
+  const [achievementFilter, setAchievementFilter] = useState<'all' | 'unlocked' | 'locked'>('all');
+  const [showAllAchievements, setShowAllAchievements] = useState<boolean>(false);
+  const [showAllOpenings, setShowAllOpenings] = useState<boolean>(false);
+
+  const activityMap = useMemo(() => new Map(user.activityLog.map((a) => [a.date, a.xp])), [user.activityLog]);
+
+  const last14 = useMemo(() => {
+    return Array.from({ length: 14 }, (_, i) => {
+      const d = new Date();
+      d.setUTCDate(d.getUTCDate() - (13 - i));
+      const iso = d.toISOString().slice(0, 10);
+      const isToday = iso === todayIso;
+      const xp = activityMap.get(iso) || 0;
+      return {
+        iso,
+        dayNumber: d.getUTCDate(),
+        weekdayNarrow: d.toLocaleDateString('en-US', { weekday: 'narrow' }),
+        weekdayShort: d.toLocaleDateString('en-US', { weekday: 'short' }),
+        fullDate: d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
+        isToday,
+        xp,
+      };
+    });
+  }, [activityMap, todayIso]);
+
+  const activeDaysLast14 = last14.filter((d) => d.xp > 0).length;
+  const totalXpLast14 = last14.reduce((sum, d) => sum + d.xp, 0);
+  const selectedDay = last14.find((d) => d.iso === selectedCalendarIso) || last14[last14.length - 1];
+
+  const filteredOpenings = useMemo(() => {
+    if (openingFilter === 'in_progress') {
+      const inProg = openings.filter((op) => {
+        const score = user.mastery[op.id]?.masteryScore ?? 0;
+        return score > 0 && score < 85;
+      });
+      return inProg.length > 0 ? inProg : openings.filter((op) => (user.mastery[op.id]?.masteryScore ?? 0) < 85);
+    }
+    if (openingFilter === 'mastered') {
+      return openings.filter((op) => (user.mastery[op.id]?.masteryScore ?? 0) >= 85);
+    }
+    return openings;
+  }, [openings, openingFilter, user.mastery]);
+
+  const displayedOpenings = showAllOpenings ? filteredOpenings : filteredOpenings.slice(0, 6);
 
   const unlockedAchievements = user.achievements.filter((a) => a.unlocked);
+
+  const filteredAchievements = useMemo(() => {
+    if (achievementFilter === 'unlocked') {
+      return user.achievements.filter((a) => a.unlocked);
+    }
+    if (achievementFilter === 'locked') {
+      return user.achievements.filter((a) => !a.unlocked);
+    }
+    return user.achievements;
+  }, [user.achievements, achievementFilter]);
+
+  const displayedAchievements = showAllAchievements
+    ? filteredAchievements
+    : filteredAchievements.slice(0, 4);
+
+  const achievementPct = Math.round(
+    (unlockedAchievements.length / Math.max(1, user.achievements.length)) * 100
+  );
   const obCompleted = user.onboarding?.completedLessonIds?.length || 0;
   const obDone = obCompleted >= 10;
 
@@ -466,197 +531,539 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ user, openings, on
         </div>
       </section>
 
-      {/* Main Split Grid */}
-      <div className="grid gap-6 lg:grid-cols-3">
-        {/* Opening Mastery Breakdown */}
+      {/* Main Split Grid — Mobile-First Responsive Layout */}
+      <div className="grid grid-cols-1 gap-5 sm:gap-6 lg:grid-cols-3">
+        {/* 1. Daily Challenge: Priority Action on Mobile, Top-Right on Desktop */}
         <section
-          className={`p-5 lg:col-span-2 ${
+          className={`order-1 lg:order-2 lg:col-span-1 p-4 sm:p-5 flex flex-col justify-between ${
             isCartoon
-              ? 'rounded-3xl border-2 border-slate-200/80 bg-white shadow-sm dark:border-violet-500/25 dark:bg-[#1E1B42]'
-              : 'rounded-2xl border border-slate-200 bg-white dark:border-slate-700/60 dark:bg-[#202D42]'
+              ? 'rounded-3xl border-2 border-pink-200 bg-gradient-to-br from-pink-50 via-white to-amber-50 shadow-sm dark:border-pink-400/35 dark:from-[#2C1C45] dark:via-[#1E1B42] dark:to-[#2B2040]'
+              : 'rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-700/60 dark:bg-[#202D42]'
           }`}
         >
-          <div className="mb-4 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <TrendingUp className={`h-4 w-4 ${isCartoon ? 'text-pink-500' : 'text-[#C6922B] dark:text-[#E5B85C]'}`} />
-              <h2 className="text-base font-bold text-slate-900 dark:text-[#F8FAFC]">Opening Mastery</h2>
-            </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('openings')}
-              className={`text-xs font-semibold hover:underline ${
-                isCartoon ? 'text-violet-600 dark:text-violet-300' : 'text-[#B7821B] dark:text-[#E5B85C]'
-              }`}
-            >
-              View all openings
-            </button>
-          </div>
-          <div className="space-y-3">
-            {openings.slice(0, 6).map((op) => {
-              const m = user.mastery[op.id];
-              const score = m?.masteryScore ?? 0;
-              return (
-                <button
-                  key={op.id}
-                  type="button"
-                  onClick={() => onNavigate('openings', op.id)}
-                  className={`flex w-full items-center gap-3 p-3 text-left transition ${
-                    isCartoon
-                      ? 'rounded-2xl border border-slate-200 bg-slate-50/70 hover:-translate-y-0.5 hover:border-pink-400 hover:bg-white hover:shadow-sm dark:border-violet-500/20 dark:bg-[#26214D] dark:hover:border-pink-400'
-                      : 'rounded-xl border border-slate-200 bg-slate-50 hover:border-[#E5B85C] dark:border-slate-700/60 dark:bg-[#182235]'
+          <div>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <div
+                  className={`flex h-8 w-8 items-center justify-center rounded-xl ${
+                    isCartoon ? 'bg-pink-500 text-white shadow-xs' : 'bg-[#E5B85C]/20 text-[#B7821B] dark:text-[#E5B85C]'
                   }`}
                 >
-                  {isCartoon && (
-                    <MiniChessPreview
-                      moves={op.variations[0]?.moves.slice(0, 4).map((mv) => mv.san) || []}
-                      orientation={op.side === 'Black' ? 'b' : 'w'}
-                      className="h-11 w-11 shrink-0"
-                    />
-                  )}
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-2 text-sm">
-                      <div className="min-w-0 truncate">
-                        <span className="font-bold text-slate-900 dark:text-[#F8FAFC]">{op.name}</span>
-                        <span className="ml-2 text-xs text-slate-500 dark:text-[#AAB7C9]">
-                          {op.eco} · {op.side} ·{' '}
-                          <span className={diffAccent(op.difficulty)}>{op.difficulty}</span>
-                        </span>
-                      </div>
-                      <span className="font-mono text-xs font-bold text-slate-700 tabular-nums dark:text-[#E5B85C]">
-                        {score}%
-                      </span>
-                    </div>
-                    <div className={`mt-2 w-full overflow-hidden rounded-full ${isCartoon ? 'h-2 bg-violet-100 dark:bg-[#12102A]' : 'h-1.5 bg-slate-200 dark:bg-[#101827]'}`}>
-                      <div
-                        className={`h-full rounded-full transition-all ${
-                          score >= 85
-                            ? 'bg-emerald-500'
-                            : isCartoon
-                              ? 'bg-gradient-to-r from-sky-400 to-violet-500'
-                              : 'bg-[#E5B85C]'
-                        }`}
-                        style={{ width: `${score}%` }}
-                      />
-                    </div>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        </section>
-
-        {/* Right Column: Daily Challenge + Activity + Achievements */}
-        <div className="space-y-6">
-          <section
-            className={`p-5 ${
-              isCartoon
-                ? 'rounded-3xl border-2 border-pink-200 bg-gradient-to-br from-pink-50 via-white to-amber-50 dark:border-pink-400/35 dark:from-[#2C1C45] dark:via-[#1E1B42] dark:to-[#2B2040]'
-                : 'rounded-2xl border border-slate-200 bg-white dark:border-slate-700/60 dark:bg-[#202D42]'
-            }`}
-          >
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-bold text-slate-900 dark:text-[#F8FAFC]">Daily Challenge</h2>
+                  <Target className="h-4 w-4" />
+                </div>
+                <div>
+                  <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-[#F8FAFC]">Daily Challenge</h2>
+                  <p className="text-[10px] text-slate-500 dark:text-[#AAB7C9]">Solve today's key move</p>
+                </div>
+              </div>
               <span
-                className={`text-xs font-bold ${
-                  dailyDone ? 'text-emerald-500' : isCartoon ? 'text-pink-600 dark:text-pink-300' : 'text-[#B7821B] dark:text-[#E5B85C]'
+                className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-full ${
+                  dailyDone
+                    ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                    : isCartoon
+                      ? 'bg-pink-500/15 text-pink-600 dark:text-pink-300'
+                      : 'bg-[#B7821B]/15 text-[#B7821B] dark:text-[#E5B85C]'
                 }`}
               >
-                {dailyDone ? 'Completed' : '+75 XP'}
+                {dailyDone ? (
+                  <>
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    <span>Completed</span>
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="h-3.5 w-3.5" />
+                    <span>+75 XP</span>
+                  </>
+                )}
               </span>
             </div>
-            <p className="mt-2 text-sm font-semibold text-slate-800 dark:text-[#F8FAFC]">{daily.title}</p>
-            <p className="mt-1 text-xs text-slate-500 dark:text-[#AAB7C9]">{daily.openingName}</p>
+
+            {/* Mobile Board Preview + Contextual Header */}
+            <div className="mt-3.5 flex items-center gap-3 rounded-2xl bg-slate-50/90 p-3 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-700/50">
+              <MiniChessPreview
+                fen={daily.fen}
+                className="h-14 w-14 sm:h-16 sm:w-16 shrink-0 rounded-xl shadow-xs"
+              />
+              <div className="min-w-0 flex-1">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-[#AAB7C9]">
+                  {daily.openingName}
+                </span>
+                <p className="mt-0.5 text-xs sm:text-sm font-bold text-slate-900 line-clamp-2 dark:text-[#F8FAFC]">
+                  {daily.title}
+                </p>
+                {daily.hint && (
+                  <p className="mt-1 text-[11px] text-pink-600 dark:text-pink-300 font-medium truncate">
+                    💡 {daily.hint}
+                  </p>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-4">
             <button
               type="button"
               onClick={() => onNavigate('train')}
-              className={`mt-4 inline-flex w-full items-center justify-center gap-2 px-4 py-2.5 text-xs font-bold transition ${
+              className={`inline-flex min-h-[48px] w-full items-center justify-center gap-2 px-4 py-3 text-xs sm:text-sm font-bold transition active:scale-[0.98] ${
                 isCartoon
                   ? 'rounded-2xl bg-gradient-to-r from-pink-500 to-orange-400 text-white shadow-md hover:brightness-105'
                   : 'rounded-xl bg-[#101827] text-[#F8FAFC] hover:bg-slate-800 dark:bg-[#E5B85C] dark:text-[#101827] dark:hover:bg-[#f0c975]'
               }`}
             >
-              {dailyDone ? 'Replay Challenge' : 'Solve Today’s Move'}
-              <ArrowRight className="h-3.5 w-3.5" />
+              {dailyDone ? (
+                <>
+                  <RotateCcw className="h-4 w-4" />
+                  <span>Replay Challenge</span>
+                </>
+              ) : (
+                <>
+                  <span>Solve Today’s Move</span>
+                  <ArrowRight className="h-4 w-4" />
+                </>
+              )}
             </button>
-          </section>
+            <p className="mt-2 text-center text-[10px] text-slate-500 dark:text-slate-400">
+              Resets at 00:00 UTC · Streaks extend upon completion
+            </p>
+          </div>
+        </section>
 
-          <section
-            className={`p-5 ${
-              isCartoon
-                ? 'rounded-3xl border-2 border-slate-200/80 bg-white dark:border-violet-500/25 dark:bg-[#1E1B42]'
-                : 'rounded-2xl border border-slate-200 bg-white dark:border-slate-700/60 dark:bg-[#202D42]'
-            }`}
-          >
-            <h2 className="text-sm font-bold text-slate-900 dark:text-[#F8FAFC]">14-Day Study Calendar</h2>
-            <div className="mt-3 grid grid-cols-7 gap-1.5">
+        {/* 2. 14-Day Study Calendar: Touch-Interactive Habit Tracking */}
+        <section
+          className={`order-2 lg:order-3 lg:col-span-1 p-4 sm:p-5 flex flex-col justify-between ${
+            isCartoon
+              ? 'rounded-3xl border-2 border-slate-200/80 bg-white shadow-sm dark:border-violet-500/25 dark:bg-[#1E1B42]'
+              : 'rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-700/60 dark:bg-[#202D42]'
+          }`}
+        >
+          <div>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <div
+                  className={`flex h-8 w-8 items-center justify-center rounded-xl ${
+                    isCartoon ? 'bg-violet-500 text-white shadow-xs' : 'bg-[#E5B85C]/20 text-[#B7821B] dark:text-[#E5B85C]'
+                  }`}
+                >
+                  <Calendar className="h-4 w-4" />
+                </div>
+                <div>
+                  <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-[#F8FAFC]">14-Day Study Calendar</h2>
+                  <p className="text-[10px] text-slate-500 dark:text-[#AAB7C9]">Tap any day to see study stats</p>
+                </div>
+              </div>
+              <span className="font-mono text-xs font-bold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 px-2.5 py-1 rounded-full tabular-nums">
+                {activeDaysLast14}/14 Active
+              </span>
+            </div>
+
+            {/* 7-column Touch-Friendly Calendar Grid */}
+            <div className="mt-3.5 grid grid-cols-7 gap-1.5 sm:gap-2">
               {last14.map((d) => {
+                const isSelected = d.iso === selectedCalendarIso;
                 const intensity =
                   d.xp === 0
-                    ? 'bg-slate-100 text-slate-400 dark:bg-[#101827] dark:text-slate-600'
+                    ? 'bg-slate-100 text-slate-400 dark:bg-[#101827] dark:text-slate-600 hover:bg-slate-200 dark:hover:bg-slate-800'
                     : d.xp >= 80
                       ? isCartoon
-                        ? 'bg-emerald-400 text-slate-950'
-                        : 'bg-[#22C55E] text-[#101827]'
+                        ? 'bg-emerald-400 text-slate-950 font-black shadow-xs'
+                        : 'bg-[#22C55E] text-[#101827] font-black shadow-xs'
                       : d.xp >= 40
                         ? isCartoon
-                          ? 'bg-pink-400 text-white'
-                          : 'bg-[#E5B85C] text-[#101827]'
+                          ? 'bg-pink-400 text-white font-bold'
+                          : 'bg-[#E5B85C] text-[#101827] font-bold'
                         : isCartoon
-                          ? 'bg-violet-300 text-slate-900'
-                          : 'bg-[#E5B85C]/45 text-slate-900 dark:text-white';
+                          ? 'bg-violet-300 text-slate-900 font-semibold'
+                          : 'bg-[#E5B85C]/45 text-slate-900 dark:text-white font-semibold';
+
                 return (
-                  <div
+                  <button
                     key={d.iso}
-                    title={`${d.iso}: ${d.xp} XP`}
-                    className={`flex aspect-square flex-col items-center justify-center text-[10px] font-bold tabular-nums ${
-                      isCartoon ? 'rounded-xl' : 'rounded-md'
+                    type="button"
+                    onClick={() => setSelectedCalendarIso(d.iso)}
+                    aria-label={`${d.fullDate}: ${d.xp} XP earned`}
+                    className={`relative flex min-h-[44px] flex-col items-center justify-center rounded-xl p-1 text-center transition-all active:scale-95 ${
+                      isSelected
+                        ? isCartoon
+                          ? 'ring-2 ring-violet-500 ring-offset-2 dark:ring-offset-[#1E1B42] scale-105 shadow-sm z-10'
+                          : 'ring-2 ring-[#E5B85C] ring-offset-2 dark:ring-offset-[#202D42] scale-105 shadow-sm z-10'
+                        : ''
                     } ${intensity}`}
                   >
-                    <span>{d.label}</span>
-                  </div>
+                    <span className="text-[9px] font-semibold uppercase leading-none opacity-80">
+                      {d.weekdayNarrow}
+                    </span>
+                    <span className="mt-1 text-xs sm:text-sm font-extrabold tabular-nums leading-none">
+                      {d.dayNumber}
+                    </span>
+                    {d.isToday && (
+                      <span className="absolute -top-1 -right-1 flex h-2.5 w-2.5">
+                        <span className="absolute inline-flex h-full w-full rounded-full bg-violet-400 opacity-75"></span>
+                        <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-violet-600"></span>
+                      </span>
+                    )}
+                  </button>
                 );
               })}
             </div>
-          </section>
 
-          <section
-            className={`p-5 ${
-              isCartoon
-                ? 'rounded-3xl border-2 border-slate-200/80 bg-white dark:border-violet-500/25 dark:bg-[#1E1B42]'
-                : 'rounded-2xl border border-slate-200 bg-white dark:border-slate-700/60 dark:bg-[#202D42]'
-            }`}
-          >
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Award className={`h-4 w-4 ${isCartoon ? 'text-amber-500' : 'text-[#C6922B] dark:text-[#E5B85C]'}`} />
-                <h2 className="text-sm font-bold text-slate-900 dark:text-[#F8FAFC]">Achievements</h2>
+            {/* Interactive Selected Day Details Drawer */}
+            <div className="mt-3.5 flex items-center justify-between rounded-xl border border-slate-200/80 bg-slate-50/90 px-3.5 py-2.5 text-xs dark:border-slate-700/60 dark:bg-slate-800/50">
+              <div className="flex items-center gap-1.5 font-bold text-slate-900 dark:text-white">
+                <span>{selectedDay.fullDate}</span>
+                {selectedDay.isToday && (
+                  <span className="rounded-md bg-violet-500/15 px-1.5 py-0.5 text-[10px] font-bold text-violet-600 dark:text-violet-300">
+                    Today
+                  </span>
+                )}
               </div>
-              <span className="font-mono text-xs text-slate-500 tabular-nums dark:text-[#AAB7C9]">
-                {unlockedAchievements.length}/{user.achievements.length}
+              <div className="flex items-center gap-1.5 font-mono tabular-nums">
+                {selectedDay.xp > 0 ? (
+                  <span className="flex items-center gap-1 font-bold text-emerald-600 dark:text-emerald-400">
+                    <Flame className="h-3.5 w-3.5 text-orange-500" />
+                    +{selectedDay.xp} XP
+                  </span>
+                ) : (
+                  <span className="text-slate-400 dark:text-slate-500">Rest Day (0 XP)</span>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Legend & 14-day total */}
+          <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5 text-[11px] text-slate-500 dark:border-slate-800 dark:text-slate-400">
+            <div className="flex items-center gap-2">
+              <span className="flex items-center gap-1">
+                <span className="h-2 w-2 rounded-full bg-slate-300 dark:bg-slate-700" />
+                <span>0 XP</span>
+              </span>
+              <span className="flex items-center gap-1">
+                <span className="h-2 w-2 rounded-full bg-violet-400 dark:bg-violet-500" />
+                <span>40+</span>
+              </span>
+              <span className="flex items-center gap-1">
+                <span className="h-2 w-2 rounded-full bg-emerald-400 dark:bg-emerald-500" />
+                <span>80+</span>
               </span>
             </div>
-            <div className="mt-3 space-y-2">
-              {user.achievements.slice(0, 4).map((a) => (
+            <span className="font-semibold tabular-nums">+{totalXpLast14} XP total</span>
+          </div>
+        </section>
+
+        {/* 3. Opening Mastery: Ergonomic Touch Cards with Filters & 2-Line Layout */}
+        <section
+          className={`order-3 lg:order-1 lg:col-span-2 lg:row-span-3 p-4 sm:p-5 flex flex-col justify-between ${
+            isCartoon
+              ? 'rounded-3xl border-2 border-slate-200/80 bg-white shadow-sm dark:border-violet-500/25 dark:bg-[#1E1B42]'
+              : 'rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-700/60 dark:bg-[#202D42]'
+          }`}
+        >
+          <div>
+            <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
                 <div
-                  key={a.id}
-                  className={`border px-3 py-2 text-xs ${
-                    isCartoon ? 'rounded-2xl' : 'rounded-lg'
-                  } ${
-                    a.unlocked
-                      ? 'border-emerald-400/50 bg-emerald-500/10 text-slate-900 dark:text-[#F8FAFC]'
-                      : 'border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-700/60 dark:bg-[#182235] dark:text-[#AAB7C9]'
+                  className={`flex h-8 w-8 items-center justify-center rounded-xl ${
+                    isCartoon ? 'bg-pink-500 text-white shadow-xs' : 'bg-[#E5B85C]/20 text-[#B7821B] dark:text-[#E5B85C]'
                   }`}
                 >
-                  <div className="flex items-center justify-between font-bold">
-                    <span>{a.title}</span>
-                    <span className="font-mono tabular-nums">+{a.xpBonus} XP</span>
+                  <TrendingUp className="h-4 w-4" />
+                </div>
+                <div>
+                  <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-[#F8FAFC]">
+                    Opening Mastery
+                  </h2>
+                  <span className="text-[11px] text-slate-500 dark:text-[#AAB7C9]">
+                    {masteredCount} of {openings.length} Mastered (85%+ score)
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate('openings')}
+                className={`inline-flex min-h-[44px] items-center gap-1 text-xs font-semibold hover:underline ${
+                  isCartoon ? 'text-violet-600 dark:text-violet-300' : 'text-[#B7821B] dark:text-[#E5B85C]'
+                }`}
+              >
+                <span>View all ({openings.length})</span>
+                <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            {/* Mobile Filter Segmented Bar */}
+            <div className="mb-3.5 flex items-center gap-1 overflow-x-auto rounded-xl bg-slate-100 p-1 text-xs font-medium dark:bg-slate-800/80">
+              <button
+                type="button"
+                onClick={() => setOpeningFilter('all')}
+                className={`min-h-[36px] flex-1 rounded-lg px-2.5 py-1.5 text-center font-bold transition whitespace-nowrap ${
+                  openingFilter === 'all'
+                    ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-700 dark:text-white'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+                }`}
+              >
+                All ({openings.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setOpeningFilter('in_progress')}
+                className={`min-h-[36px] flex-1 rounded-lg px-2.5 py-1.5 text-center font-bold transition whitespace-nowrap ${
+                  openingFilter === 'in_progress'
+                    ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-700 dark:text-white'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+                }`}
+              >
+                In Progress
+              </button>
+              <button
+                type="button"
+                onClick={() => setOpeningFilter('mastered')}
+                className={`min-h-[36px] flex-1 rounded-lg px-2.5 py-1.5 text-center font-bold transition whitespace-nowrap ${
+                  openingFilter === 'mastered'
+                    ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-700 dark:text-white'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+                }`}
+              >
+                Mastered ({masteredCount})
+              </button>
+            </div>
+
+            {/* Openings List Optimized for Touch & Mobile Viewports */}
+            <div className="space-y-2.5">
+              {displayedOpenings.map((op) => {
+                const m = user.mastery[op.id];
+                const score = m?.masteryScore ?? 0;
+                const isMastered = score >= 85;
+
+                return (
+                  <button
+                    key={op.id}
+                    type="button"
+                    onClick={() => onNavigate('openings', op.id)}
+                    className={`flex w-full items-center gap-3 p-3 sm:p-3.5 text-left transition active:scale-[0.99] ${
+                      isCartoon
+                        ? 'rounded-2xl border border-slate-200/90 bg-slate-50/70 hover:border-pink-400 hover:bg-white hover:shadow-sm dark:border-violet-500/20 dark:bg-[#26214D] dark:hover:border-pink-400'
+                        : 'rounded-xl border border-slate-200 bg-slate-50 hover:border-[#E5B85C] dark:border-slate-700/60 dark:bg-[#182235]'
+                    }`}
+                  >
+                    <MiniChessPreview
+                      moves={op.variations[0]?.moves.slice(0, 4).map((mv) => mv.san) || []}
+                      orientation={op.side === 'Black' ? 'b' : 'w'}
+                      className="h-12 w-12 sm:h-14 sm:w-14 shrink-0 rounded-xl shadow-xs"
+                    />
+
+                    <div className="min-w-0 flex-1">
+                      {/* Line 1: Title and Score */}
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate text-sm sm:text-base font-bold text-slate-900 dark:text-[#F8FAFC]">
+                          {op.name}
+                        </span>
+                        {isMastered ? (
+                          <span className="shrink-0 inline-flex items-center gap-1 rounded-md bg-emerald-500/15 px-2 py-0.5 font-mono text-xs font-bold text-emerald-600 dark:text-emerald-400">
+                            <Check className="h-3 w-3" />
+                            <span>{score}%</span>
+                          </span>
+                        ) : (
+                          <span className="shrink-0 font-mono text-xs sm:text-sm font-bold text-slate-700 tabular-nums dark:text-[#E5B85C]">
+                            {score}%
+                          </span>
+                        )}
+                      </div>
+
+                      {/* Line 2: Responsive Clean Metadata */}
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-[#AAB7C9]">
+                        <span className="font-semibold text-slate-600 dark:text-slate-300">{op.eco}</span>
+                        <span>·</span>
+                        <span>{op.side}</span>
+                        <span>·</span>
+                        <span className={diffAccent(op.difficulty)}>{op.difficulty}</span>
+                        {m?.reviewCount ? (
+                          <>
+                            <span className="hidden sm:inline">·</span>
+                            <span className="hidden sm:inline">{m.reviewCount} reviews</span>
+                          </>
+                        ) : null}
+                      </div>
+
+                      {/* Line 3: Progress Bar */}
+                      <div
+                        className={`mt-2 w-full overflow-hidden rounded-full ${
+                          isCartoon ? 'h-2 bg-violet-100 dark:bg-[#12102A]' : 'h-1.5 bg-slate-200 dark:bg-[#101827]'
+                        }`}
+                      >
+                        <div
+                          className={`h-full rounded-full transition-all duration-300 ${
+                            isMastered
+                              ? 'bg-emerald-500'
+                              : isCartoon
+                                ? 'bg-gradient-to-r from-sky-400 to-violet-500'
+                                : 'bg-[#E5B85C]'
+                          }`}
+                          style={{ width: `${Math.max(score, 3)}%` }}
+                        />
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Expand/Collapse Openings Button on Mobile */}
+          {filteredOpenings.length > 6 && (
+            <button
+              type="button"
+              onClick={() => setShowAllOpenings(!showAllOpenings)}
+              className="mt-3.5 flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 py-2.5 text-xs font-bold text-slate-700 transition hover:bg-slate-100 active:scale-[0.98] dark:border-slate-700 dark:bg-slate-800/60 dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              <span>{showAllOpenings ? 'Show Fewer Openings' : `Show All (${filteredOpenings.length})`}</span>
+              {showAllOpenings ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+            </button>
+          )}
+        </section>
+
+        {/* 4. Achievements: Milestones & Goals with Progress & Expand Toggle */}
+        <section
+          className={`order-4 lg:order-4 lg:col-span-1 p-4 sm:p-5 flex flex-col justify-between ${
+            isCartoon
+              ? 'rounded-3xl border-2 border-slate-200/80 bg-white shadow-sm dark:border-violet-500/25 dark:bg-[#1E1B42]'
+              : 'rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-700/60 dark:bg-[#202D42]'
+          }`}
+        >
+          <div>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <div
+                  className={`flex h-8 w-8 items-center justify-center rounded-xl ${
+                    isCartoon ? 'bg-amber-500 text-white shadow-xs' : 'bg-[#E5B85C]/20 text-[#B7821B] dark:text-[#E5B85C]'
+                  }`}
+                >
+                  <Award className="h-4 w-4" />
+                </div>
+                <div>
+                  <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-[#F8FAFC]">Achievements</h2>
+                  <p className="text-[10px] text-slate-500 dark:text-[#AAB7C9]">Milestones & bonus XP</p>
+                </div>
+              </div>
+              <span className="font-mono text-xs font-bold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 px-2.5 py-1 rounded-full tabular-nums">
+                {unlockedAchievements.length}/{user.achievements.length} Unlocked
+              </span>
+            </div>
+
+            {/* Overall Achievement Completion Bar */}
+            <div className="mt-3">
+              <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                <span>Milestone Journey</span>
+                <span className="font-mono tabular-nums">{achievementPct}% Complete</span>
+              </div>
+              <div className="mt-1 h-2 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ${
+                    isCartoon ? 'bg-gradient-to-r from-amber-400 to-pink-500' : 'bg-[#E5B85C]'
+                  }`}
+                  style={{ width: `${Math.max(achievementPct, 3)}%` }}
+                />
+              </div>
+            </div>
+
+            {/* Filter Tabs */}
+            <div className="mt-3 flex items-center gap-1 rounded-xl bg-slate-100 p-1 text-xs font-medium dark:bg-slate-800/80">
+              <button
+                type="button"
+                onClick={() => setAchievementFilter('all')}
+                className={`min-h-[32px] flex-1 rounded-lg px-2.5 py-1 text-center font-bold transition ${
+                  achievementFilter === 'all'
+                    ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-700 dark:text-white'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+                }`}
+              >
+                All ({user.achievements.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setAchievementFilter('unlocked')}
+                className={`min-h-[32px] flex-1 rounded-lg px-2.5 py-1 text-center font-bold transition ${
+                  achievementFilter === 'unlocked'
+                    ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-700 dark:text-white'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+                }`}
+              >
+                Unlocked ({unlockedAchievements.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setAchievementFilter('locked')}
+                className={`min-h-[32px] flex-1 rounded-lg px-2.5 py-1 text-center font-bold transition ${
+                  achievementFilter === 'locked'
+                    ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-700 dark:text-white'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+                }`}
+              >
+                Locked
+              </button>
+            </div>
+
+            {/* Achievement Cards */}
+            <div className="mt-3 space-y-2">
+              {displayedAchievements.map((a) => (
+                <div
+                  key={a.id}
+                  className={`flex items-start gap-3 rounded-2xl border p-3 transition ${
+                    a.unlocked
+                      ? isCartoon
+                        ? 'border-emerald-400/50 bg-emerald-50/40 dark:border-emerald-500/30 dark:bg-emerald-950/20'
+                        : 'border-emerald-500/40 bg-emerald-500/10 text-slate-900 dark:text-[#F8FAFC]'
+                      : 'border-slate-200/90 bg-slate-50/80 text-slate-500 dark:border-slate-700/60 dark:bg-[#182235]/60 dark:text-[#AAB7C9]'
+                  }`}
+                >
+                  <div
+                    className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                      a.unlocked
+                        ? 'bg-gradient-to-br from-amber-400 to-emerald-500 text-white shadow-xs'
+                        : 'bg-slate-200/80 text-slate-400 dark:bg-slate-800'
+                    }`}
+                  >
+                    {a.unlocked ? <Trophy className="h-4 w-4" /> : <Lock className="h-3.5 w-3.5" />}
                   </div>
-                  <p className="mt-0.5 opacity-80">{a.description}</p>
+
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate text-xs sm:text-sm font-bold text-slate-900 dark:text-[#F8FAFC]">
+                        {a.title}
+                      </span>
+                      <span className="shrink-0 font-mono text-xs font-bold text-amber-600 dark:text-amber-400 tabular-nums">
+                        +{a.xpBonus} XP
+                      </span>
+                    </div>
+                    <p className="mt-0.5 text-[11px] sm:text-xs text-slate-500 dark:text-[#AAB7C9] line-clamp-2">
+                      {a.description}
+                    </p>
+                    {a.unlocked && (
+                      <span className="mt-1 inline-flex items-center gap-1 text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
+                        <Check className="h-3 w-3" />
+                        <span>Completed</span>
+                      </span>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>
-          </section>
-        </div>
+          </div>
+
+          {/* Expand/Collapse Achievements Button on Mobile */}
+          {filteredAchievements.length > 4 && (
+            <button
+              type="button"
+              onClick={() => setShowAllAchievements(!showAllAchievements)}
+              className="mt-3 flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 py-2.5 text-xs font-bold text-slate-700 transition hover:bg-slate-100 active:scale-[0.98] dark:border-slate-700 dark:bg-slate-800/60 dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              <span>
+                {showAllAchievements
+                  ? 'Show Fewer Achievements'
+                  : `View All (${filteredAchievements.length}) Achievements`}
+              </span>
+              {showAllAchievements ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+            </button>
+          )}
+        </section>
       </div>
     </div>
   );

@@ -8,6 +8,7 @@ import { fileURLToPath } from 'url';
 import { z } from 'zod';
 import { GoogleGenAI } from '@google/genai';
 import {
+  DEFAULT_ACHIEVEMENTS,
   DEFAULT_AI_SETTINGS,
   getAllOpenings,
   getSetting,
@@ -125,6 +126,13 @@ function loadUserState(userId: string): AcademyUser | null {
   parsed.name = row.name;
   parsed.authProvider =
     row.auth_provider === 'google' || row.auth_provider === 'apple' ? row.auth_provider : 'email';
+  const existingAchMap = new Map((parsed.achievements || []).map((a) => [a.id, a]));
+  for (const defAch of DEFAULT_ACHIEVEMENTS) {
+    if (!existingAchMap.has(defAch.id)) {
+      existingAchMap.set(defAch.id, { ...defAch });
+    }
+  }
+  parsed.achievements = Array.from(existingAchMap.values());
   return parsed;
 }
 
@@ -798,7 +806,7 @@ async function startServer() {
   app.use(createStudioAiRouter({ requireAuth }));
   app.use(createEnterpriseAdminRouter({ requireAuth }));
   app.use(createAdminPowerRouter({ requireAuth, loadUserState, saveUserStateToDb }));
-  app.use(createFeatureUnlockRouter({ requireAuth, getBearerToken, loadUserState, saveUserStateToDb }));
+  app.use(createFeatureUnlockRouter({ requireAuth, getBearerToken: getRequestToken, loadUserState, saveUserStateToDb }));
   app.use(createOpeningBreakdownRouter({ requireAuth }));
   app.use(createOpeningEntitlementRouter({ requireAuth, requireAdmin }));
   app.use(createAppearanceRouter({ requireAdmin }));
@@ -812,7 +820,7 @@ async function startServer() {
   app.get('/api/openings', (req, res) => {
     let includeUnpublished = false;
     if (req.query.all === 'true') {
-      const token = getBearerToken(req);
+      const token = getRequestToken(req);
       if (token) {
         const s = queryOne<{ user_id: string }>('SELECT user_id FROM academy_sessions WHERE token = ?', [token]);
         if (s) {

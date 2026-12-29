@@ -7,6 +7,11 @@ import type {
   AuditLogEntry,
   BoardThemeDef,
   CouponDef,
+  EndgameAiDifficulty,
+  EndgameBriefing,
+  EndgameDifficultyRank,
+  EndgamePostGameNotes,
+  EndgameStarRules,
   EngineSettings,
   FreeAllowanceConfig,
   FriendChallenge,
@@ -2164,6 +2169,8 @@ export const academyApi = {
   getAdventureOverview: () =>
     req<{
       enabled: boolean;
+      endgameWorldEnabled?: boolean;
+      endgameStarRules?: EndgameStarRules;
       totalStars: number;
       maxStars: number;
       worlds: {
@@ -2182,6 +2189,7 @@ export const academyApi = {
         userStars: number;
         userCompletedCount: number;
         isUnlocked: boolean;
+        accessOverride?: 'grant' | 'revoke' | null;
       }[];
       nextLevel: {
         worldId: string;
@@ -2210,6 +2218,7 @@ export const academyApi = {
         userStars: number;
         userCompletedCount: number;
         isUnlocked: boolean;
+        accessOverride?: 'grant' | 'revoke' | null;
       };
       levels: {
         id: string;
@@ -2229,10 +2238,18 @@ export const academyApi = {
         pointsReward: number;
         unlockItemId?: string | null;
         sortOrder: number;
+        playMode?: 'puzzle' | 'ai_game';
+        difficultyRank?: EndgameDifficultyRank | '';
+        aiDifficulty?: EndgameAiDifficulty | '';
+        objectiveType?: 'win' | 'defend';
+        isPublished?: boolean;
+        briefing?: EndgameBriefing | null;
+        postgame?: EndgamePostGameNotes | null;
         userStars: number;
         userScore: number;
         userCompleted: boolean;
       }[];
+      endgameStarRules?: EndgameStarRules;
     }>(`/api/adventure/worlds/${encodeURIComponent(worldId)}`),
 
   getAdventureLevel: (levelId: string) =>
@@ -2254,6 +2271,13 @@ export const academyApi = {
         xpReward: number;
         pointsReward: number;
         unlockItemId?: string | null;
+        playMode?: 'puzzle' | 'ai_game';
+        difficultyRank?: EndgameDifficultyRank | '';
+        aiDifficulty?: EndgameAiDifficulty | '';
+        objectiveType?: 'win' | 'defend';
+        isPublished?: boolean;
+        briefing?: EndgameBriefing | null;
+        postgame?: EndgamePostGameNotes | null;
       };
       userProgress: {
         stars: number;
@@ -2261,14 +2285,53 @@ export const academyApi = {
         hints_used: number;
         moves_taken: number;
       } | null;
+      activeGame?: {
+        fen: string;
+        moves: string[];
+        evalHistory: number[];
+        hintsUsed: number;
+        updatedAt: string;
+      } | null;
+      endgameStarRules?: EndgameStarRules;
     }>(`/api/adventure/levels/${encodeURIComponent(levelId)}`),
+
+  saveAdventureLevelState: (
+    levelId: string,
+    payload: { fen: string; moves: string[]; evalHistory: number[]; hintsUsed: number }
+  ) =>
+    req<{ success: boolean }>(`/api/adventure/levels/${encodeURIComponent(levelId)}/state`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  resetAdventureLevelState: (levelId: string) =>
+    req<{ success: boolean }>(`/api/adventure/levels/${encodeURIComponent(levelId)}/state`, {
+      method: 'DELETE',
+    }),
+
+  logAdventureLevelAttempt: (
+    levelId: string,
+    payload: {
+      aiDifficulty: string;
+      outcome: 'win' | 'draw' | 'loss';
+      accuracy: number;
+      hintsUsed: number;
+      movesTaken: number;
+    }
+  ) =>
+    req<{ success: boolean }>(`/api/adventure/levels/${encodeURIComponent(levelId)}/attempt`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   completeAdventureLevel: (
     levelId: string,
     payload: {
-      stars: number;
+      stars?: number;
       hintsUsed: number;
       movesTaken: number;
+      accuracy?: number;
+      outcome?: 'win' | 'draw';
     }
   ) =>
     req<{
@@ -2279,6 +2342,10 @@ export const academyApi = {
       xpAwarded: number;
       pointsAwarded: number;
       unlockedItemName: string | null;
+      newlyUnlockedAchievements?: Array<{ id: string; title: string; xpBonus: number }>;
+      unlockedTitleName?: string | null;
+      userXp?: number;
+      pointsBalance?: number;
       totalStars: number;
       nextLevelId: string | null;
       nextLevelTitle: string | null;
@@ -2308,6 +2375,7 @@ export const academyApi = {
         userStars: number;
         userCompletedCount: number;
         isUnlocked: boolean;
+        accessOverride?: 'grant' | 'revoke' | null;
       }>;
     }>(`/api/adventure/levels/${encodeURIComponent(levelId)}/complete`, {
       method: 'POST',
@@ -2395,6 +2463,151 @@ export const academyApi = {
     req<{ success: boolean }>(`/api/admin/adventure/worlds/${encodeURIComponent(worldId)}`, {
       method: 'PUT',
       body: JSON.stringify(payload),
+    }),
+
+  // ════ Admin: Endgame World Management ════
+  adminGetEndgameWorld: () =>
+    req<{
+      config: {
+        endgameWorldEnabled: boolean;
+        endgameWorldRequiredStars: number;
+        endgameStarRules: EndgameStarRules;
+        levelCompletionXpBonus: number;
+        levelCompletionPointsBonus: number;
+        threeStarBonusXp: number;
+        threeStarBonusPoints: number;
+      };
+      world: {
+        id: string;
+        worldNumber: number;
+        title: string;
+        subtitle: string;
+        description: string;
+        themeColor: string;
+        requiredStars: number;
+        isPremium: boolean;
+        isPublished: boolean;
+        levelsCount: number;
+      } | null;
+      levels: Array<{
+        id: string;
+        worldId: string;
+        levelNumber: number;
+        title: string;
+        concept: string;
+        lore: string;
+        learningObjective: string;
+        fenStart: string;
+        playerColor: 'w' | 'b';
+        hints: string[];
+        explanation: string;
+        xpReward: number;
+        pointsReward: number;
+        sortOrder: number;
+        playMode?: 'puzzle' | 'ai_game';
+        difficultyRank?: EndgameDifficultyRank | '';
+        aiDifficulty?: EndgameAiDifficulty | '';
+        objectiveType?: 'win' | 'defend';
+        isPublished?: boolean;
+        briefing?: EndgameBriefing | null;
+        postgame?: EndgamePostGameNotes | null;
+      }>;
+      analytics: {
+        totalCompletions: number;
+        totalAttempts: number;
+        uniquePlayers: number;
+        avgAccuracy: number;
+        levelStats: Array<{
+          levelId: string;
+          title: string;
+          levelNumber: number;
+          aiDifficulty: string;
+          completedUsers: number;
+          avgStars: number;
+          attempts: number;
+          wins: number;
+          draws: number;
+          losses: number;
+          winRatePct: number;
+          avgAccuracy: number;
+        }>;
+        difficultyStats: Array<{
+          aiDifficulty: string;
+          attempts: number;
+          wins: number;
+          draws: number;
+          losses: number;
+          winRatePct: number;
+          avgAccuracy: number;
+        }>;
+        playerStats: Array<{
+          userId: string;
+          name: string;
+          email: string;
+          completedCount: number;
+          starsTotal: number;
+          attemptsCount: number;
+          avgAccuracy: number;
+          hasTitle: boolean;
+          accessOverride: 'grant' | 'revoke' | null;
+        }>;
+      };
+    }>('/api/admin/endgame-world'),
+
+  adminSaveEndgameWorldSettings: (payload: Record<string, unknown>) =>
+    req<{ success: boolean; config: Record<string, unknown> }>('/api/admin/endgame-world/settings', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  adminValidateEndgameFen: (fen: string) =>
+    req<{
+      valid: boolean;
+      fen?: string;
+      turn?: 'w' | 'b';
+      legalMovesCount?: number;
+      pieceCount?: number;
+      inCheck?: boolean;
+      isGameOver?: boolean;
+      error?: string;
+    }>('/api/admin/endgame-world/validate-fen', {
+      method: 'POST',
+      body: JSON.stringify({ fen }),
+    }),
+
+  adminCreateEndgameLevel: (payload: Record<string, unknown>) =>
+    req<{ success: boolean; id: string }>('/api/admin/endgame-world/levels', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  adminUpdateEndgameLevel: (levelId: string, payload: Record<string, unknown>) =>
+    req<{ success: boolean }>(`/api/admin/endgame-world/levels/${encodeURIComponent(levelId)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  adminReorderEndgameLevels: (levelIds: string[]) =>
+    req<{ success: boolean }>('/api/admin/endgame-world/levels/reorder', {
+      method: 'POST',
+      body: JSON.stringify({ levelIds }),
+    }),
+
+  adminDeleteEndgameLevel: (levelId: string) =>
+    req<{ success: boolean }>(`/api/admin/endgame-world/levels/${encodeURIComponent(levelId)}`, {
+      method: 'DELETE',
+    }),
+
+  adminSetEndgameUserAccess: (userIdOrEmail: string, mode: 'grant' | 'revoke' | 'clear') =>
+    req<{ success: boolean; email: string; mode: string }>('/api/admin/endgame-world/access', {
+      method: 'POST',
+      body: JSON.stringify({ userIdOrEmail, mode }),
+    }),
+
+  adminResetEndgameUserProgress: (userIdOrEmail: string, levelId?: string) =>
+    req<{ success: boolean; email: string }>('/api/admin/endgame-world/reset-user', {
+      method: 'POST',
+      body: JSON.stringify({ userIdOrEmail, levelId }),
     }),
 
   // ════ Phase 4: Weekly Tournaments, Divisions & Anti-Cheat ════

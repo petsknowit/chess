@@ -410,7 +410,7 @@ export function createPhase2Router(deps: Phase2RouterDeps) {
 
     res.json({
       configured: Boolean(process.env.GEMINI_API_KEY),
-      aiCoachEnabled: config.aiCoachEnabled,
+      aiCoachEnabled: config.aiCoachEnabled || req.userRole === 'admin',
       model: config.aiCoachModel,
       isUnlimited: isPro,
       dailyLimit: config.freeDailyCoachQuestions,
@@ -464,7 +464,7 @@ export function createPhase2Router(deps: Phase2RouterDeps) {
     }
 
     const config = getPhase2Config();
-    if (!config.aiCoachEnabled) {
+    if (!config.aiCoachEnabled && req.userRole !== 'admin') {
       res.status(503).json({ error: 'AI Chess Coach is currently paused by an administrator.' });
       return;
     }

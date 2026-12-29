@@ -213,8 +213,12 @@ export const PlaySimView: React.FC<PlaySimViewProps> = ({
 }) => {
   const cfg = trainingConfig || DEFAULT_TRAINING_CONFIG;
   const maxDiffIdx = DIFFICULTY_ORDER.indexOf(cfg.engineMaxDifficulty || 'expert');
-  const allowedDifficulties = DIFFICULTY_ORDER.slice(0, maxDiffIdx >= 0 ? maxDiffIdx + 1 : 5);
-  const analysisLockedByPro = cfg.premiumAnalysisOnly && user.subscription !== 'premium';
+  const allowedDifficulties =
+    user.role === 'admin'
+      ? DIFFICULTY_ORDER
+      : DIFFICULTY_ORDER.slice(0, maxDiffIdx >= 0 ? maxDiffIdx + 1 : 5);
+  const analysisLockedByPro =
+    cfg.premiumAnalysisOnly && user.subscription !== 'premium' && user.role !== 'admin';
   const { isUnlocked } = useFeatureUnlocks();
   const clocksUnlocked = isUnlocked('chess_clocks');
   const shortcutsUnlocked = isUnlocked('keyboard_shortcuts');

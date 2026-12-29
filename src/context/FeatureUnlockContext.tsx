@@ -32,6 +32,7 @@ const FeatureUnlockContext = createContext<FeatureUnlockContextValue | null>(nul
 
 interface FeatureUnlockProviderProps {
   userId?: string | null;
+  role?: string | null;
   subscription?: string | null;
   pointsHint?: number | null;
   isGuest: boolean;
@@ -43,6 +44,7 @@ interface FeatureUnlockProviderProps {
 
 export const FeatureUnlockProvider: React.FC<FeatureUnlockProviderProps> = ({
   userId,
+  role,
   subscription,
   pointsHint,
   isGuest,
@@ -51,6 +53,7 @@ export const FeatureUnlockProvider: React.FC<FeatureUnlockProviderProps> = ({
   onRefreshPoints,
   children,
 }) => {
+  const isAdmin = role === 'admin';
   const [gates, setGates] = useState<FeatureGateInfo[]>([]);
   const [unlockedIds, setUnlockedIds] = useState<string[]>([]);
   const [ownedIds, setOwnedIds] = useState<string[]>([]);
@@ -75,17 +78,18 @@ export const FeatureUnlockProvider: React.FC<FeatureUnlockProviderProps> = ({
 
   useEffect(() => {
     void refresh();
-  }, [userId, subscription, pointsHint, isGuest, refresh]);
+  }, [userId, role, subscription, pointsHint, isGuest, refresh]);
 
   const isUnlocked = useCallback(
     (featureId: string) => {
+      if (isAdmin) return true;
       if (unlockedIds.includes(featureId)) return true;
       const gate = gates.find((g) => g.id === featureId);
       // Fail open only before catalog loads if no gate entry exists; once loaded, respect locked flag.
       if (!gate) return !loading ? false : false;
       return !gate.locked;
     },
-    [gates, unlockedIds, loading]
+    [isAdmin, gates, unlockedIds, loading]
   );
 
   const getGate = useCallback(

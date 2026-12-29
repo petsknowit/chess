@@ -1,20 +1,31 @@
 import express, { NextFunction, Request, Response } from 'express';
+import { Chess } from 'chess.js';
 import { z } from 'zod';
 import { queryAll, queryOne, runSql, runTransaction, writeAuditLog } from './chessDb.ts';
 import { isUserProActive, makeId } from './auth.ts';
 import {
+  computeEndgameStars,
   DEFAULT_PHASE3_CONFIG,
+  deleteAdventureActiveGame,
+  evaluateEndgameAchievementsAndTitle,
+  evaluateSovereignGauntletRewards,
+  getAdventureActiveGame,
   getAdventureLevelsForWorld,
   getAdventureWorldsForUser,
   getAllCustomizationItems,
+  getEndgameWorldAdminOverview,
   getPhase3Config,
   getUserProfileCustomization,
   getUserTotalAdventureStars,
   getUserUnlockedItemIds,
+  logAdventureAttempt,
   recordAdventureLevelAttempt,
+  resetUserEndgameWorldProgress,
   revokeItemFromUser,
+  saveAdventureActiveGame,
   savePhase3Config,
   saveUserProfileCustomization,
+  setEndgameWorldUserAccessOverride,
   unlockItemForUser,
   type CustomizationItem,
   type CustomizationType,
@@ -22,6 +33,7 @@ import {
   type Phase3Config,
   type UnlockType,
 } from './phase3Db.ts';
+import { ENDGAME_WORLD_ID, SOVEREIGN_GAUNTLET_WORLD_ID } from './endgameWorldData.ts';
 import type { AcademyUser } from '../chess/types.ts';
 
 interface AuthedRequest extends Request {
@@ -103,9 +115,10 @@ export function createPhase3Router(deps: Phase3RouterDeps): express.Router {
         adventureStars = getUserTotalAdventureStars(opt.userId);
       }
 
+      const isAdmin = opt?.role === 'admin';
       // Map item with computed user status
       const catalog = items.map((it) => {
-        // Starter/free items are always unlocked
+        // Starter/free items are always unlocked; admins unlock every item
         const isFreeStarter = it.unlockType === 'free' && it.pointsCost === 0;
         const explicitlyUnlocked = unlockedSet.has(it.id);
         const unlockedByPro = it.unlockType === 'pro' && isPremium;
@@ -113,7 +126,7 @@ export function createPhase3Router(deps: Phase3RouterDeps): express.Router {
         const unlockedByXp = it.unlockType === 'xp' && userXp >= it.unlockThreshold;
 
         const isUnlocked =
-          isFreeStarter || explicitlyUnlocked || unlockedByPro || unlockedByStars || unlockedByXp;
+          isAdmin || isFreeStarter || explicitlyUnlocked || unlockedByPro || unlockedByStars || unlockedByXp;
 
         const canAfford = Boolean(opt && userPoints >= it.pointsCost && it.pointsCost > 0);
 
@@ -181,6 +194,7 @@ export function createPhase3Router(deps: Phase3RouterDeps): express.Router {
       // Helper to verify item is eligible to equip
       const checkItemCanEquip = (itemId?: string) => {
         if (!itemId) return true;
+        if (req.userRole === 'admin') return true;
         const it = queryOne<{
           id: string;
           unlock_type: string;
@@ -335,8 +349,9 @@ export function createPhase3Router(deps: Phase3RouterDeps): express.Router {
     try {
       const config = getPhase3Config();
       const opt = getOptionalUser(req, loadUserState);
+      const isAdminUser = opt?.role === 'admin';
       const isPremium = isUserProActive(opt?.user, opt?.role);
-      const worlds = getAdventureWorldsForUser(opt?.userId || null, isPremium);
+      const worlds = getAdventureWorldsForUser(opt?.userId || null, isPremium, isAdminUser, isAdminUser);
       const totalStars = opt?.userId ? getUserTotalAdventureStars(opt.userId) : 0;
 
       // Find next recommended level
@@ -344,7 +359,7 @@ export function createPhase3Router(deps: Phase3RouterDeps): express.Router {
       if (opt?.userId) {
         for (const w of worlds) {
           if (!w.isUnlocked) continue;
-          const lvls = getAdventureLevelsForWorld(w.id, opt.userId);
+          const lvls = getAdventureLevelsForWorld(w.id, opt.userId, isAdminUser);
           const firstIncomplete = lvls.find((l) => !l.userCompleted);
           if (firstIncomplete) {
             nextLevel = {
@@ -360,7 +375,9 @@ export function createPhase3Router(deps: Phase3RouterDeps): express.Router {
       }
 
       res.json({
-        enabled: config.adventureModeEnabled,
+        enabled: config.adventureModeEnabled || isAdminUser,
+        endgameWorldEnabled: config.endgameWorldEnabled || isAdminUser,
+        endgameStarRules: config.endgameStarRules,
         totalStars,
         maxStars: worlds.reduce((acc, w) => acc + (w.levelsCount || 5) * 3, 0),
         worlds,
@@ -379,9 +396,11 @@ export function createPhase3Router(deps: Phase3RouterDeps): express.Router {
   router.get('/api/adventure/worlds/:worldId', (req: AuthedRequest, res: Response) => {
     try {
       const { worldId } = req.params;
+      const config = getPhase3Config();
       const opt = getOptionalUser(req, loadUserState);
+      const isAdminUser = opt?.role === 'admin';
       const isPremium = isUserProActive(opt?.user, opt?.role);
-      const worlds = getAdventureWorldsForUser(opt?.userId || null, isPremium);
+      const worlds = getAdventureWorldsForUser(opt?.userId || null, isPremium, isAdminUser, isAdminUser);
       const currentWorld = worlds.find((w) => w.id === worldId);
 
       if (!currentWorld) {
@@ -389,11 +408,12 @@ export function createPhase3Router(deps: Phase3RouterDeps): express.Router {
         return;
       }
 
-      const levels = getAdventureLevelsForWorld(worldId, opt?.userId || null);
+      const levels = getAdventureLevelsForWorld(worldId, opt?.userId || null, isAdminUser);
 
       res.json({
         world: currentWorld,
         levels,
+        endgameStarRules: config.endgameStarRules,
       });
     } catch (err: unknown) {
       console.error('[Phase3] GET /api/adventure/worlds/:worldId error:', err);
@@ -403,11 +423,12 @@ export function createPhase3Router(deps: Phase3RouterDeps): express.Router {
 
   /**
    * GET /api/adventure/levels/:levelId
-   * Single level detail for interactive play.
+   * Single level detail for interactive play (including active saved AI match if any).
    */
   router.get('/api/adventure/levels/:levelId', (req: AuthedRequest, res: Response) => {
     try {
       const { levelId } = req.params;
+      const config = getPhase3Config();
       const opt = getOptionalUser(req, loadUserState);
 
       const lvl = queryOne<{
@@ -428,6 +449,13 @@ export function createPhase3Router(deps: Phase3RouterDeps): express.Router {
         points_reward: number;
         unlock_item_id: string | null;
         sort_order: number;
+        play_mode?: string;
+        difficulty_rank?: string;
+        ai_difficulty?: string;
+        objective_type?: string;
+        is_published?: number;
+        briefing_json?: string;
+        postgame_json?: string;
       }>('SELECT * FROM adventure_levels WHERE id = ?', [levelId]);
 
       if (!lvl) {
@@ -436,11 +464,28 @@ export function createPhase3Router(deps: Phase3RouterDeps): express.Router {
       }
 
       let userProg = null;
+      let activeGame = null;
       if (opt) {
         userProg = queryOne<{ stars: number; score: number; hints_used: number; moves_taken: number }>(
           'SELECT stars, score, hints_used, moves_taken FROM adventure_progress WHERE user_id = ? AND level_id = ?',
           [opt.userId, levelId]
         );
+        activeGame = getAdventureActiveGame(opt.userId, levelId);
+      }
+
+      let briefing = null;
+      let postgame = null;
+      try {
+        const b = JSON.parse(lvl.briefing_json || '{}');
+        if (b && b.endgameType) briefing = b;
+      } catch {
+        briefing = null;
+      }
+      try {
+        const p = JSON.parse(lvl.postgame_json || '{}');
+        if (p && p.goodPlayNote) postgame = p;
+      } catch {
+        postgame = null;
       }
 
       res.json({
@@ -453,7 +498,7 @@ export function createPhase3Router(deps: Phase3RouterDeps): express.Router {
           lore: lvl.lore,
           learningObjective: lvl.learning_objective,
           fenStart: lvl.fen_start,
-          playerColor: lvl.player_color,
+          playerColor: lvl.player_color === 'b' ? 'b' : 'w',
           solutionMoves: JSON.parse(lvl.solution_moves_json || '[]'),
           acceptableLines: JSON.parse(lvl.acceptable_lines_json || '[]'),
           hints: JSON.parse(lvl.hints_json || '[]'),
@@ -461,8 +506,17 @@ export function createPhase3Router(deps: Phase3RouterDeps): express.Router {
           xpReward: lvl.xp_reward,
           pointsReward: lvl.points_reward,
           unlockItemId: lvl.unlock_item_id,
+          playMode: lvl.play_mode === 'ai_game' ? 'ai_game' : 'puzzle',
+          difficultyRank: lvl.difficulty_rank || '',
+          aiDifficulty: lvl.ai_difficulty || '',
+          objectiveType: lvl.objective_type === 'defend' ? 'defend' : 'win',
+          isPublished: lvl.is_published !== 0,
+          briefing,
+          postgame,
         },
         userProgress: userProg,
+        activeGame,
+        endgameStarRules: config.endgameStarRules,
       });
     } catch (err: unknown) {
       console.error('[Phase3] GET /api/adventure/levels/:levelId error:', err);
@@ -471,47 +525,176 @@ export function createPhase3Router(deps: Phase3RouterDeps): express.Router {
   });
 
   /**
+   * PUT /api/adventure/levels/:levelId/state
+   * Auto-save active mid-game state for Endgame World AI matches.
+   */
+  const SaveStateSchema = z.object({
+    fen: z.string().min(10).max(200),
+    moves: z.array(z.string()).max(400),
+    evalHistory: z.array(z.number()).max(400).default([]),
+    hintsUsed: z.number().int().min(0).default(0),
+  });
+
+  router.put('/api/adventure/levels/:levelId/state', requireAuth, (req: AuthedRequest, res: Response) => {
+    try {
+      const { levelId } = req.params;
+      const body = SaveStateSchema.parse(req.body);
+      const lvl = queryOne<{ world_id: string }>('SELECT world_id FROM adventure_levels WHERE id = ?', [levelId]);
+      if (!lvl) {
+        res.status(404).json({ error: 'Level not found' });
+        return;
+      }
+      saveAdventureActiveGame({
+        userId: req.userId!,
+        levelId,
+        worldId: lvl.world_id,
+        fen: body.fen,
+        moves: body.moves,
+        evalHistory: body.evalHistory,
+        hintsUsed: body.hintsUsed,
+      });
+      res.json({ success: true });
+    } catch (err: unknown) {
+      res.status(400).json({ error: (err as Error).message || 'Failed to save match state' });
+    }
+  });
+
+  /**
+   * DELETE /api/adventure/levels/:levelId/state
+   * Clear saved mid-game state when resetting a match.
+   */
+  router.delete('/api/adventure/levels/:levelId/state', requireAuth, (req: AuthedRequest, res: Response) => {
+    try {
+      deleteAdventureActiveGame(req.userId!, req.params.levelId);
+      res.json({ success: true });
+    } catch (err: unknown) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  /**
+   * POST /api/adventure/levels/:levelId/attempt
+   * Record failed/drawn Endgame World AI attempts for admin difficulty metrics.
+   */
+  const LogAttemptSchema = z.object({
+    aiDifficulty: z.string().default('beginner'),
+    outcome: z.enum(['win', 'draw', 'loss']),
+    accuracy: z.number().min(0).max(100).default(0),
+    hintsUsed: z.number().int().min(0).default(0),
+    movesTaken: z.number().int().min(0).default(0),
+  });
+
+  router.post('/api/adventure/levels/:levelId/attempt', requireAuth, (req: AuthedRequest, res: Response) => {
+    try {
+      const { levelId } = req.params;
+      const body = LogAttemptSchema.parse(req.body);
+      const lvl = queryOne<{ world_id: string; ai_difficulty?: string }>(
+        'SELECT world_id, ai_difficulty FROM adventure_levels WHERE id = ?',
+        [levelId]
+      );
+      if (!lvl) {
+        res.status(404).json({ error: 'Level not found' });
+        return;
+      }
+      logAdventureAttempt({
+        userId: req.userId!,
+        worldId: lvl.world_id,
+        levelId,
+        aiDifficulty: body.aiDifficulty || lvl.ai_difficulty || 'beginner',
+        outcome: body.outcome,
+        stars: 0,
+        accuracy: body.accuracy,
+        hintsUsed: body.hintsUsed,
+        movesTaken: body.movesTaken,
+      });
+      deleteAdventureActiveGame(req.userId!, levelId);
+      res.json({ success: true });
+    } catch (err: unknown) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  /**
    * POST /api/adventure/levels/:levelId/complete
-   * Record completion, award XP & points, calculate star rating, and unlock milestone rewards.
+   * Record completion, award XP & points, calculate star rating, and unlock milestone rewards & Endgame achievements/title.
    */
   const CompleteLevelSchema = z.object({
-    stars: z.number().int().min(1).max(3),
+    stars: z.number().int().min(1).max(3).optional(),
     hintsUsed: z.number().int().min(0).default(0),
     movesTaken: z.number().int().min(1).default(1),
+    accuracy: z.number().min(0).max(100).optional(),
+    outcome: z.enum(['win', 'draw']).optional(),
   });
 
   router.post('/api/adventure/levels/:levelId/complete', requireAuth, (req: AuthedRequest, res: Response) => {
     try {
       const { levelId } = req.params;
-      const { stars, hintsUsed, movesTaken } = CompleteLevelSchema.parse(req.body);
+      const { stars, hintsUsed, movesTaken, accuracy, outcome } = CompleteLevelSchema.parse(req.body);
       const userId = req.userId!;
+      const config = getPhase3Config();
 
-      const lvl = queryOne<{ world_id: string; title: string }>('SELECT world_id, title FROM adventure_levels WHERE id = ?', [levelId]);
+      const lvl = queryOne<{
+        id: string;
+        world_id: string;
+        title: string;
+        play_mode?: string;
+        ai_difficulty?: string;
+        sort_order: number;
+      }>('SELECT id, world_id, title, play_mode, ai_difficulty, sort_order FROM adventure_levels WHERE id = ?', [
+        levelId,
+      ]);
       if (!lvl) {
         res.status(404).json({ error: 'Level not found' });
         return;
       }
 
       const user = loadUserState(userId);
+      const isAdminUser = req.userRole === 'admin';
       const isPremium = isUserProActive(user, req.userRole);
-      const worlds = getAdventureWorldsForUser(userId, isPremium);
+      const worlds = getAdventureWorldsForUser(userId, isPremium, isAdminUser, isAdminUser);
       const worldInfo = worlds.find((w) => w.id === lvl.world_id);
-      if (worldInfo && !worldInfo.isUnlocked) {
+      if (worldInfo && !worldInfo.isUnlocked && !isAdminUser) {
         res.status(403).json({ error: 'Unlock this adventure world before completing its levels.' });
         return;
       }
+
+      // Enforce sequential level unlock inside Endgame World & Sovereign Gauntlet for non-admins
+      if ((lvl.world_id === ENDGAME_WORLD_ID || lvl.world_id === SOVEREIGN_GAUNTLET_WORLD_ID) && !isAdminUser) {
+        const orderedLevels = queryAll<{ id: string }>(
+          'SELECT id FROM adventure_levels WHERE world_id = ? AND COALESCE(is_published, 1) = 1 ORDER BY sort_order ASC, level_number ASC',
+          [lvl.world_id]
+        );
+        const idx = orderedLevels.findIndex((x) => x.id === levelId);
+        if (idx > 0) {
+          const prevId = orderedLevels[idx - 1].id;
+          const prevDone = queryOne<{ stars: number }>(
+            'SELECT stars FROM adventure_progress WHERE user_id = ? AND level_id = ?',
+            [userId, prevId]
+          );
+          if (!prevDone || prevDone.stars <= 0) {
+            res.status(403).json({ error: 'Complete the previous level first to unlock this stage.' });
+            return;
+          }
+        }
+      }
+
+      const computedStars =
+        lvl.play_mode === 'ai_game' && typeof accuracy === 'number'
+          ? computeEndgameStars(accuracy, hintsUsed, config.endgameStarRules)
+          : stars ?? 1;
 
       const result = runTransaction(() => {
         const attemptResult = recordAdventureLevelAttempt({
           userId,
           worldId: lvl.world_id,
           levelId,
-          starsEarned: stars,
+          starsEarned: computedStars,
           hintsUsed,
           movesTaken,
+          accuracy,
         });
 
-        // Award XP & Points if applicable
+        // Award XP & Points if applicable (preventing duplicate awards on replays)
         if (attemptResult.xpAwarded > 0 || attemptResult.pointsAwarded > 0) {
           const userRow = queryOne<{ xp: number; points_balance: number; points_earned: number }>(
             'SELECT xp, points_balance, points_earned FROM academy_users WHERE id = ?',
@@ -547,17 +730,47 @@ export function createPhase3Router(deps: Phase3RouterDeps): express.Router {
           }
         }
 
+        deleteAdventureActiveGame(userId, levelId);
+        if (lvl.play_mode === 'ai_game') {
+          logAdventureAttempt({
+            userId,
+            worldId: lvl.world_id,
+            levelId,
+            aiDifficulty: lvl.ai_difficulty || 'beginner',
+            outcome: outcome || 'win',
+            stars: computedStars,
+            accuracy: typeof accuracy === 'number' ? accuracy : 80,
+            hintsUsed,
+            movesTaken,
+          });
+        }
+
         return attemptResult;
       });
 
+      let endgameRewards: {
+        newlyUnlockedAchievements: Array<{ id: string; title: string; xpBonus: number }>;
+        unlockedTitleName: string | null;
+      } = { newlyUnlockedAchievements: [], unlockedTitleName: null };
+      if (lvl.world_id === ENDGAME_WORLD_ID) {
+        endgameRewards = evaluateEndgameAchievementsAndTitle(userId, loadUserState, saveUserStateToDb);
+      } else if (lvl.world_id === SOVEREIGN_GAUNTLET_WORLD_ID) {
+        endgameRewards = evaluateSovereignGauntletRewards(userId, loadUserState, saveUserStateToDb);
+      }
+
+      const freshUser = queryOne<{ xp: number; points_balance: number }>(
+        'SELECT xp, points_balance FROM academy_users WHERE id = ?',
+        [userId]
+      );
+
       // Check next level in the world
       const nextLvl = queryOne<{ id: string; title: string }>(
-        'SELECT id, title FROM adventure_levels WHERE world_id = ? AND sort_order > (SELECT sort_order FROM adventure_levels WHERE id = ?) ORDER BY sort_order ASC LIMIT 1',
+        'SELECT id, title FROM adventure_levels WHERE world_id = ? AND COALESCE(is_published, 1) = 1 AND sort_order > (SELECT sort_order FROM adventure_levels WHERE id = ?) ORDER BY sort_order ASC, level_number ASC LIMIT 1',
         [lvl.world_id, levelId]
       );
 
       const totalStars = getUserTotalAdventureStars(userId);
-      const updatedWorlds = getAdventureWorldsForUser(userId, isPremium);
+      const updatedWorlds = getAdventureWorldsForUser(userId, isPremium, isAdminUser, isAdminUser);
       const currentWorldIdx = updatedWorlds.findIndex((w) => w.id === lvl.world_id);
       const nextWorldRaw =
         currentWorldIdx >= 0 && currentWorldIdx + 1 < updatedWorlds.length
@@ -565,19 +778,23 @@ export function createPhase3Router(deps: Phase3RouterDeps): express.Router {
           : null;
       const firstNextWorldLvl = nextWorldRaw
         ? queryOne<{ id: string }>(
-            'SELECT id FROM adventure_levels WHERE world_id = ? ORDER BY sort_order ASC, level_number ASC LIMIT 1',
+            'SELECT id FROM adventure_levels WHERE world_id = ? AND COALESCE(is_published, 1) = 1 ORDER BY sort_order ASC, level_number ASC LIMIT 1',
             [nextWorldRaw.id]
           )
         : null;
 
       res.json({
         success: true,
-        starsEarned: stars,
+        starsEarned: computedStars,
         isFirstCompletion: result.isFirstCompletion,
         improvedStars: result.improvedStars,
         xpAwarded: result.xpAwarded,
         pointsAwarded: result.pointsAwarded,
         unlockedItemName: result.unlockedItemName,
+        newlyUnlockedAchievements: endgameRewards.newlyUnlockedAchievements,
+        unlockedTitleName: endgameRewards.unlockedTitleName,
+        userXp: freshUser?.xp ?? 0,
+        pointsBalance: freshUser?.points_balance ?? 0,
         totalStars,
         nextLevelId: nextLvl?.id || null,
         nextLevelTitle: nextLvl?.title || null,
@@ -663,9 +880,10 @@ export function createPhase3Router(deps: Phase3RouterDeps): express.Router {
       });
 
       const user = loadUserState(userId);
+      const isAdminUser = req.userRole === 'admin';
       const isPremium = isUserProActive(user, req.userRole);
       const totalStars = getUserTotalAdventureStars(userId);
-      const updatedWorlds = getAdventureWorldsForUser(userId, isPremium);
+      const updatedWorlds = getAdventureWorldsForUser(userId, isPremium, isAdminUser, isAdminUser);
 
       res.json({
         success: true,
@@ -836,6 +1054,366 @@ export function createPhase3Router(deps: Phase3RouterDeps): express.Router {
       );
       writeAuditLog(req.userId || 'admin', 'Admin', 'adventure.world_updated', id, `Updated adventure world ${id}`);
       res.json({ success: true });
+    } catch (err: unknown) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  // ══════════════════════════════════════════════════════════════════════════════
+  // 4. ADMIN ENDGAME WORLD MANAGEMENT
+  // ══════════════════════════════════════════════════════════════════════════════
+
+  router.get('/api/admin/endgame-world', requireAdmin, (_req: AuthedRequest, res: Response) => {
+    try {
+      res.json(getEndgameWorldAdminOverview());
+    } catch (err: unknown) {
+      console.error('[Phase3] GET /api/admin/endgame-world error:', err);
+      res.status(500).json({ error: (err as Error).message });
+    }
+  });
+
+  const EndgameSettingsSchema = z.object({
+    endgameWorldEnabled: z.boolean().optional(),
+    endgameWorldRequiredStars: z.number().int().min(0).max(500).optional(),
+    endgameStarRules: z
+      .object({
+        twoStarMinAccuracy: z.number().min(0).max(100),
+        twoStarMaxHints: z.number().int().min(0).max(20),
+        threeStarMinAccuracy: z.number().min(0).max(100),
+        threeStarMaxHints: z.number().int().min(0).max(20),
+      })
+      .optional(),
+    levelCompletionXpBonus: z.number().int().min(0).max(5000).optional(),
+    levelCompletionPointsBonus: z.number().int().min(0).max(5000).optional(),
+    threeStarBonusXp: z.number().int().min(0).max(5000).optional(),
+    threeStarBonusPoints: z.number().int().min(0).max(5000).optional(),
+    worldTitle: z.string().min(2).max(120).optional(),
+    worldSubtitle: z.string().min(2).max(180).optional(),
+    worldDescription: z.string().min(5).max(800).optional(),
+    isPremium: z.boolean().optional(),
+  });
+
+  router.put('/api/admin/endgame-world/settings', requireAdmin, (req: AuthedRequest, res: Response) => {
+    try {
+      const body = EndgameSettingsSchema.parse(req.body);
+      const current = getPhase3Config();
+      const updatedConfig: Phase3Config = {
+        ...current,
+        endgameWorldEnabled: body.endgameWorldEnabled ?? current.endgameWorldEnabled,
+        endgameWorldRequiredStars: body.endgameWorldRequiredStars ?? current.endgameWorldRequiredStars,
+        endgameStarRules: body.endgameStarRules ?? current.endgameStarRules,
+        levelCompletionXpBonus: body.levelCompletionXpBonus ?? current.levelCompletionXpBonus,
+        levelCompletionPointsBonus: body.levelCompletionPointsBonus ?? current.levelCompletionPointsBonus,
+        threeStarBonusXp: body.threeStarBonusXp ?? current.threeStarBonusXp,
+        threeStarBonusPoints: body.threeStarBonusPoints ?? current.threeStarBonusPoints,
+      };
+      savePhase3Config(updatedConfig);
+
+      runSql(
+        `UPDATE adventure_worlds SET
+          title = COALESCE(?, title),
+          subtitle = COALESCE(?, subtitle),
+          description = COALESCE(?, description),
+          required_stars = COALESCE(?, required_stars),
+          is_premium = COALESCE(?, is_premium)
+        WHERE id = ?`,
+        [
+          body.worldTitle ?? null,
+          body.worldSubtitle ?? null,
+          body.worldDescription ?? null,
+          body.endgameWorldRequiredStars ?? null,
+          body.isPremium !== undefined ? (body.isPremium ? 1 : 0) : null,
+          ENDGAME_WORLD_ID,
+        ]
+      );
+
+      writeAuditLog(
+        req.userId || 'admin',
+        'Admin',
+        'endgame_world.settings_updated',
+        ENDGAME_WORLD_ID,
+        'Updated Endgame World settings and star scoring thresholds'
+      );
+      res.json({ success: true, config: updatedConfig });
+    } catch (err: unknown) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  router.post('/api/admin/endgame-world/validate-fen', requireAdmin, (req: AuthedRequest, res: Response) => {
+    try {
+      const fen = String(req.body?.fen || '').trim();
+      const chess = new Chess(fen);
+      const legalMoves = chess.moves();
+      let pieceCount = 0;
+      for (const row of chess.board()) {
+        for (const sq of row) if (sq) pieceCount++;
+      }
+      res.json({
+        valid: true,
+        fen: chess.fen(),
+        turn: chess.turn(),
+        legalMovesCount: legalMoves.length,
+        pieceCount,
+        inCheck: chess.inCheck(),
+        isGameOver: chess.isGameOver(),
+      });
+    } catch (err: unknown) {
+      res.status(400).json({
+        valid: false,
+        error: (err as Error).message || 'Invalid FEN string',
+      });
+    }
+  });
+
+  const EndgameLevelPayloadSchema = z.object({
+    title: z.string().min(2).max(160),
+    concept: z.string().min(2).max(160),
+    difficultyRank: z.enum(['Beginner', 'Intermediate', 'Expert', 'Master', 'Grandmaster']),
+    aiDifficulty: z.enum(['beginner', 'intermediate', 'expert', 'master', 'grandmaster']),
+    objectiveType: z.enum(['win', 'defend']).default('win'),
+    lore: z.string().min(2).max(1000),
+    learningObjective: z.string().min(2).max(1000),
+    fenStart: z.string().min(10).max(200),
+    playerColor: z.enum(['w', 'b']).default('w'),
+    hints: z.array(z.string()).default([]),
+    explanation: z.string().default(''),
+    xpReward: z.number().int().min(0).max(5000).default(100),
+    pointsReward: z.number().int().min(0).max(5000).default(50),
+    isPublished: z.boolean().default(true),
+    briefing: z
+      .object({
+        endgameType: z.string(),
+        concepts: z.array(z.string()),
+        goal: z.string(),
+        commonMistakes: z.array(z.string()),
+        tips: z.array(z.string()),
+      })
+      .nullable()
+      .optional(),
+    postgame: z
+      .object({
+        goodPlayNote: z.string(),
+        watchOutNote: z.string(),
+        nextLevelPrep: z.string(),
+      })
+      .nullable()
+      .optional(),
+  });
+
+  router.post('/api/admin/endgame-world/levels', requireAdmin, (req: AuthedRequest, res: Response) => {
+    try {
+      const body = EndgameLevelPayloadSchema.parse(req.body);
+      // Strictly validate FEN legality
+      const checker = new Chess(body.fenStart.trim());
+      if (checker.isGameOver()) {
+        res.status(400).json({ error: 'Starting FEN is already game over. Choose an active position.' });
+        return;
+      }
+
+      const maxRow = queryOne<{ maxNum: number; maxSort: number }>(
+        'SELECT COALESCE(MAX(level_number), 0) as maxNum, COALESCE(MAX(sort_order), 0) as maxSort FROM adventure_levels WHERE world_id = ?',
+        [ENDGAME_WORLD_ID]
+      );
+      const levelNumber = (maxRow?.maxNum || 0) + 1;
+      const sortOrder = (maxRow?.maxSort || 0) + 1;
+      const id = `eg_custom_${Date.now().toString(36)}`;
+      const now = new Date().toISOString();
+
+      runSql(
+        `INSERT INTO adventure_levels (
+          id, world_id, level_number, title, concept, lore, learning_objective, fen_start,
+          player_color, solution_moves_json, acceptable_lines_json, hints_json, explanation,
+          xp_reward, points_reward, unlock_item_id, sort_order, created_at,
+          play_mode, difficulty_rank, ai_difficulty, objective_type, is_published, briefing_json, postgame_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', '[]', ?, ?, ?, ?, NULL, ?, ?, 'ai_game', ?, ?, ?, ?, ?, ?)`,
+        [
+          id,
+          ENDGAME_WORLD_ID,
+          levelNumber,
+          body.title.trim(),
+          body.concept.trim(),
+          body.lore.trim(),
+          body.learningObjective.trim(),
+          checker.fen(),
+          body.playerColor,
+          JSON.stringify(body.hints),
+          body.explanation.trim(),
+          body.xpReward,
+          body.pointsReward,
+          sortOrder,
+          now,
+          body.difficultyRank,
+          body.aiDifficulty,
+          body.objectiveType,
+          body.isPublished ? 1 : 0,
+          JSON.stringify(body.briefing || {}),
+          JSON.stringify(body.postgame || {}),
+        ]
+      );
+
+      writeAuditLog(req.userId || 'admin', 'Admin', 'endgame_world.level_created', id, `Created Endgame level "${body.title}"`);
+      res.json({ success: true, id });
+    } catch (err: unknown) {
+      res.status(400).json({ error: (err as Error).message || 'Invalid Endgame level payload' });
+    }
+  });
+
+  router.put('/api/admin/endgame-world/levels/:id', requireAdmin, (req: AuthedRequest, res: Response) => {
+    try {
+      const { id } = req.params;
+      const existing = queryOne<{ id: string }>('SELECT id FROM adventure_levels WHERE id = ?', [id]);
+      if (!existing) {
+        res.status(404).json({ error: 'Endgame level not found' });
+        return;
+      }
+
+      const body = EndgameLevelPayloadSchema.partial().parse(req.body);
+      let validatedFen: string | null = null;
+      if (body.fenStart !== undefined) {
+        const checker = new Chess(body.fenStart.trim());
+        if (checker.isGameOver()) {
+          res.status(400).json({ error: 'Starting FEN is already game over.' });
+          return;
+        }
+        validatedFen = checker.fen();
+      }
+
+      runSql(
+        `UPDATE adventure_levels SET
+          title = COALESCE(?, title),
+          concept = COALESCE(?, concept),
+          difficulty_rank = COALESCE(?, difficulty_rank),
+          ai_difficulty = COALESCE(?, ai_difficulty),
+          objective_type = COALESCE(?, objective_type),
+          lore = COALESCE(?, lore),
+          learning_objective = COALESCE(?, learning_objective),
+          fen_start = COALESCE(?, fen_start),
+          player_color = COALESCE(?, player_color),
+          hints_json = COALESCE(?, hints_json),
+          explanation = COALESCE(?, explanation),
+          xp_reward = COALESCE(?, xp_reward),
+          points_reward = COALESCE(?, points_reward),
+          is_published = COALESCE(?, is_published),
+          briefing_json = COALESCE(?, briefing_json),
+          postgame_json = COALESCE(?, postgame_json)
+        WHERE id = ?`,
+        [
+          body.title ?? null,
+          body.concept ?? null,
+          body.difficultyRank ?? null,
+          body.aiDifficulty ?? null,
+          body.objectiveType ?? null,
+          body.lore ?? null,
+          body.learningObjective ?? null,
+          validatedFen,
+          body.playerColor ?? null,
+          body.hints !== undefined ? JSON.stringify(body.hints) : null,
+          body.explanation ?? null,
+          body.xpReward ?? null,
+          body.pointsReward ?? null,
+          body.isPublished !== undefined ? (body.isPublished ? 1 : 0) : null,
+          body.briefing !== undefined ? JSON.stringify(body.briefing || {}) : null,
+          body.postgame !== undefined ? JSON.stringify(body.postgame || {}) : null,
+          id,
+        ]
+      );
+
+      writeAuditLog(req.userId || 'admin', 'Admin', 'endgame_world.level_updated', id, `Updated Endgame level ${id}`);
+      res.json({ success: true });
+    } catch (err: unknown) {
+      res.status(400).json({ error: (err as Error).message || 'Failed to update level' });
+    }
+  });
+
+  router.post('/api/admin/endgame-world/levels/reorder', requireAdmin, (req: AuthedRequest, res: Response) => {
+    try {
+      const { levelIds } = z.object({ levelIds: z.array(z.string().min(1)).min(1) }).parse(req.body);
+      runTransaction(() => {
+        levelIds.forEach((lvlId, idx) => {
+          runSql(
+            'UPDATE adventure_levels SET sort_order = ?, level_number = ? WHERE id = ? AND world_id = ?',
+            [idx + 1, idx + 1, lvlId, ENDGAME_WORLD_ID]
+          );
+        });
+      });
+      writeAuditLog(req.userId || 'admin', 'Admin', 'endgame_world.reordered', ENDGAME_WORLD_ID, 'Reordered Endgame World levels');
+      res.json({ success: true });
+    } catch (err: unknown) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  router.delete('/api/admin/endgame-world/levels/:id', requireAdmin, (req: AuthedRequest, res: Response) => {
+    try {
+      const { id } = req.params;
+      runTransaction(() => {
+        runSql('DELETE FROM adventure_progress WHERE level_id = ?', [id]);
+        runSql('DELETE FROM adventure_active_games WHERE level_id = ?', [id]);
+        runSql('DELETE FROM adventure_levels WHERE id = ? AND world_id = ?', [id, ENDGAME_WORLD_ID]);
+      });
+      writeAuditLog(req.userId || 'admin', 'Admin', 'endgame_world.level_deleted', id, `Deleted Endgame level ${id}`);
+      res.json({ success: true });
+    } catch (err: unknown) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  router.post('/api/admin/endgame-world/access', requireAdmin, (req: AuthedRequest, res: Response) => {
+    try {
+      const { userIdOrEmail, mode } = z
+        .object({
+          userIdOrEmail: z.string().min(1),
+          mode: z.enum(['grant', 'revoke', 'clear']),
+        })
+        .parse(req.body);
+      const user = queryOne<{ id: string; email: string }>(
+        'SELECT id, email FROM academy_users WHERE id = ? OR LOWER(email) = LOWER(?)',
+        [userIdOrEmail.trim(), userIdOrEmail.trim()]
+      );
+      if (!user) {
+        res.status(404).json({ error: 'User not found' });
+        return;
+      }
+      setEndgameWorldUserAccessOverride(user.id, mode);
+      writeAuditLog(
+        req.userId || 'admin',
+        'Admin',
+        'endgame_world.access_override',
+        user.email,
+        `Set Endgame World access override=${mode} for ${user.email}`
+      );
+      res.json({ success: true, email: user.email, mode });
+    } catch (err: unknown) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  router.post('/api/admin/endgame-world/reset-user', requireAdmin, (req: AuthedRequest, res: Response) => {
+    try {
+      const { userIdOrEmail, levelId } = z
+        .object({
+          userIdOrEmail: z.string().min(1),
+          levelId: z.string().optional(),
+        })
+        .parse(req.body);
+      const user = queryOne<{ id: string; email: string }>(
+        'SELECT id, email FROM academy_users WHERE id = ? OR LOWER(email) = LOWER(?)',
+        [userIdOrEmail.trim(), userIdOrEmail.trim()]
+      );
+      if (!user) {
+        res.status(404).json({ error: 'User not found' });
+        return;
+      }
+      resetUserEndgameWorldProgress(user.id, levelId, loadUserState, saveUserStateToDb);
+      writeAuditLog(
+        req.userId || 'admin',
+        'Admin',
+        'endgame_world.progress_reset',
+        user.email,
+        levelId ? `Reset Endgame level ${levelId} for ${user.email}` : `Reset all Endgame World progress for ${user.email}`
+      );
+      res.json({ success: true, email: user.email });
     } catch (err: unknown) {
       res.status(400).json({ error: (err as Error).message });
     }

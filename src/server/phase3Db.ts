@@ -1,5 +1,22 @@
 import { Chess } from 'chess.js';
 import { getSetting, queryAll, queryOne, runSql, setSetting } from './chessDb.ts';
+import {
+  ENDGAME_DEFAULT_STAR_RULES,
+  ENDGAME_LEVELS_SEED,
+  ENDGAME_TITLE_ITEM,
+  ENDGAME_WORLD_ID,
+  SOVEREIGN_GAUNTLET_LEVELS_SEED,
+  SOVEREIGN_GAUNTLET_WORLD_ID,
+  SOVEREIGN_TITLE_ITEM,
+} from './endgameWorldData.ts';
+import type {
+  AcademyUser,
+  EndgameAiDifficulty,
+  EndgameBriefing,
+  EndgameDifficultyRank,
+  EndgamePostGameNotes,
+  EndgameStarRules,
+} from '../chess/types.ts';
 
 export type CustomizationType = 'avatar' | 'frame' | 'title' | 'theme_preset' | 'piece_style' | 'sound';
 export type ItemRarity = 'common' | 'rare' | 'epic' | 'legendary';
@@ -50,6 +67,7 @@ export interface AdventureWorld {
   userStars?: number;
   userCompletedCount?: number;
   isUnlocked?: boolean;
+  accessOverride?: 'grant' | 'revoke' | null;
 }
 
 export interface AdventureLevel {
@@ -70,6 +88,13 @@ export interface AdventureLevel {
   pointsReward: number;
   unlockItemId?: string | null;
   sortOrder: number;
+  playMode?: 'puzzle' | 'ai_game';
+  difficultyRank?: EndgameDifficultyRank | '';
+  aiDifficulty?: EndgameAiDifficulty | '';
+  objectiveType?: 'win' | 'defend';
+  isPublished?: boolean;
+  briefing?: EndgameBriefing | null;
+  postgame?: EndgamePostGameNotes | null;
   userStars?: number;
   userScore?: number;
   userCompleted?: boolean;
@@ -84,6 +109,9 @@ export interface Phase3Config {
   levelCompletionPointsBonus: number;
   threeStarBonusXp: number;
   threeStarBonusPoints: number;
+  endgameWorldEnabled: boolean;
+  endgameWorldRequiredStars: number;
+  endgameStarRules: EndgameStarRules;
 }
 
 export const DEFAULT_PHASE3_CONFIG: Phase3Config = {
@@ -95,6 +123,9 @@ export const DEFAULT_PHASE3_CONFIG: Phase3Config = {
   levelCompletionPointsBonus: 15,
   threeStarBonusXp: 20,
   threeStarBonusPoints: 10,
+  endgameWorldEnabled: true,
+  endgameWorldRequiredStars: 25,
+  endgameStarRules: { ...ENDGAME_DEFAULT_STAR_RULES },
 };
 
 export function getPhase3Config(): Phase3Config {
@@ -102,6 +133,10 @@ export function getPhase3Config(): Phase3Config {
   return {
     ...DEFAULT_PHASE3_CONFIG,
     ...saved,
+    endgameStarRules: {
+      ...ENDGAME_DEFAULT_STAR_RULES,
+      ...(saved.endgameStarRules || {}),
+    },
   };
 }
 
@@ -215,7 +250,69 @@ export function initPhase3Db(): void {
   `);
   runSql('CREATE INDEX IF NOT EXISTS idx_adv_prog_user ON adventure_progress(user_id, world_id)');
 
+  ensureAdventureLevelColumns();
+
+  runSql(`
+    CREATE TABLE IF NOT EXISTS adventure_world_access_overrides (
+      user_id TEXT NOT NULL,
+      world_id TEXT NOT NULL,
+      access_mode TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (user_id, world_id)
+    )
+  `);
+
+  runSql(`
+    CREATE TABLE IF NOT EXISTS adventure_active_games (
+      user_id TEXT NOT NULL,
+      level_id TEXT NOT NULL,
+      world_id TEXT NOT NULL,
+      fen TEXT NOT NULL,
+      moves_json TEXT NOT NULL DEFAULT '[]',
+      eval_history_json TEXT NOT NULL DEFAULT '[]',
+      hints_used INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (user_id, level_id)
+    )
+  `);
+
+  runSql(`
+    CREATE TABLE IF NOT EXISTS adventure_attempt_logs (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      world_id TEXT NOT NULL,
+      level_id TEXT NOT NULL,
+      ai_difficulty TEXT NOT NULL DEFAULT '',
+      outcome TEXT NOT NULL,
+      stars INTEGER NOT NULL DEFAULT 0,
+      accuracy INTEGER NOT NULL DEFAULT 0,
+      hints_used INTEGER NOT NULL DEFAULT 0,
+      moves_taken INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    )
+  `);
+  runSql('CREATE INDEX IF NOT EXISTS idx_adv_attempts_world ON adventure_attempt_logs(world_id, level_id, created_at)');
+
   seedPhase3Defaults();
+}
+
+function ensureAdventureLevelColumns(): void {
+  const cols = queryAll<{ name: string }>('PRAGMA table_info(adventure_levels)');
+  const existing = new Set(cols.map((c) => c.name));
+  const additions: Array<[string, string]> = [
+    ['play_mode', "TEXT NOT NULL DEFAULT 'puzzle'"],
+    ['difficulty_rank', "TEXT NOT NULL DEFAULT ''"],
+    ['ai_difficulty', "TEXT NOT NULL DEFAULT ''"],
+    ['objective_type', "TEXT NOT NULL DEFAULT 'win'"],
+    ['is_published', 'INTEGER NOT NULL DEFAULT 1'],
+    ['briefing_json', "TEXT NOT NULL DEFAULT '{}'"],
+    ['postgame_json', "TEXT NOT NULL DEFAULT '{}'"],
+  ];
+  for (const [col, def] of additions) {
+    if (!existing.has(col)) {
+      runSql(`ALTER TABLE adventure_levels ADD COLUMN ${col} ${def}`);
+    }
+  }
 }
 
 // ── Default Seed Data ──────────────────────────────────────────────────────────
@@ -1447,14 +1544,17 @@ function seedPhase3Defaults(): void {
             id: 'space_l1_asteroid_field',
             levelNumber: 1,
             title: 'Asteroid Field',
-            concept: 'Tactical Survival & Combinations',
+            concept: 'Tactical Survival & Royal Fork',
             lore: 'Navigate a dangerous asteroid field where every move matters. Calculate sharp tactical blows under intense cosmic pressure!',
-            learningObjective: 'Execute the crushing tactical blow Nxf7+ to shatter Black’s cosmic defenses.',
-            fenStart: 'r1bqk2r/pppp1ppp/2n2n2/4p1N1/2B1P3/8/PPPP1PPP/RNBQK2R w KQkq - 0 5',
+            learningObjective: 'Jump into the cosmic fray with Nc7+ to deliver a royal fork and win Black’s Queen!',
+            fenStart: '4k3/pp3ppp/q7/3N4/8/8/PPP2PPP/4K3 w - - 0 1',
             playerColor: 'w',
-            solutionMoves: ['Nxf7'],
-            hints: ['Look at the weak f7 square.', 'Sacrifice the knight on f7 with Nxf7!'],
-            explanation: 'Nxf7 forks queen and rook while dragging the king into a fatal mating net.',
+            solutionMoves: ['Nc7+', 'Kd8', 'Nxa6'],
+            hints: [
+              'Look at the vulnerable c7 square and Black’s loose Queen on a6.',
+              'Play 1. Nc7+! After the Black King steps aside, capture the Queen with 2. Nxa6.',
+            ],
+            explanation: '1. Nc7+ delivers a devastating royal fork against Black’s King on e8 and Queen on a6. After 1...Kd8, 2. Nxa6 wins decisive material!',
             xpReward: 80,
             pointsReward: 40,
           },
@@ -1462,14 +1562,17 @@ function seedPhase3Defaults(): void {
             id: 'space_l2_nebula_fortress',
             levelNumber: 2,
             title: 'Nebula Fortress',
-            concept: 'Strategic Warfare & Weak Squares',
-            lore: 'Defend and conquer a futuristic cosmic fortress through deep positional pawn structure control.',
-            learningObjective: 'Establish absolute space control by advancing d5 to clamp Black’s queenside counterplay.',
-            fenStart: 'r3rk2/pp1b1ppp/1bn5/3p4/3P4/1BN2N2/PP3PPP/R3R1K1 w - - 0 16',
+            concept: 'Strategic Deflection & Opera Mate',
+            lore: 'Defend and conquer a futuristic cosmic fortress through deep positional coordination and sacrifice.',
+            learningObjective: 'Sacrifice your Queen with Qb8+ to deflect Black’s defending knight and deliver the historic Opera checkmate!',
+            fenStart: '4kb1r/p2n1ppp/4p3/4P1B1/8/1Q6/PP3PPP/3R2K1 w k - 0 1',
             playerColor: 'w',
-            solutionMoves: [' Nxd5'],
-            hints: ['Centralize your knight with Nxd5.'],
-            explanation: 'Nxd5 exploits central dynamic tension and firmly cements White’s stellar advantage.',
+            solutionMoves: ['Qb8+', 'Nxb8', 'Rd8#'],
+            hints: [
+              'Black’s King is pinned to the back rank. How can you deflect the knight on d7?',
+              'Play the immortal sacrifice 1. Qb8+! When 1...Nxb8 recaptures, strike with 2. Rd8#.',
+            ],
+            explanation: '1. Qb8+! is Paul Morphy’s legendary Opera deflection sacrifice. Black’s knight is forced to capture 1...Nxb8, allowing 2. Rd8# supported by the dark-squared bishop!',
             xpReward: 90,
             pointsReward: 45,
           },
@@ -1477,14 +1580,17 @@ function seedPhase3Defaults(): void {
             id: 'space_l3_black_hole',
             levelNumber: 3,
             title: 'Black Hole',
-            concept: 'Calculation Chamber & Forced Lines',
+            concept: 'Calculation Chamber & Forced Decisive Blow',
             lore: 'Survive the gravitational pull of a supermassive black hole where one inaccurate move drops you past the event horizon.',
-            learningObjective: 'Calculate the accurate multi-move checkmating sequence starting with Re8+.',
-            fenStart: '4r1k1/5ppp/8/8/8/8/5PPP/4R1K1 w - - 0 1',
+            learningObjective: 'Execute the forced Queen sacrifice 1. Qxe8+ to pull Black’s queen into the gravitational trap and finish with 2. Rxe8#.',
+            fenStart: '3qr1k1/5ppp/8/8/4Q3/8/5PPP/4R1K1 w - - 0 1',
             playerColor: 'w',
-            solutionMoves: ['Re8+'],
-            hints: ['Deliver back-rank checkmate starting with Re8+!'],
-            explanation: '1. Re8+ forces Rxe8, followed by checkmate.',
+            solutionMoves: ['Qxe8+', 'Qxe8', 'Rxe8#'],
+            hints: [
+              'Calculate the forced capture sequence on e8.',
+              'Play 1. Qxe8+! Black must play 1...Qxe8, leaving 2. Rxe8# as checkmate.',
+            ],
+            explanation: '1. Qxe8+! drags Black’s Queen into a forced back-rank deflection. After 1...Qxe8, 2. Rxe8# delivers inescapable checkmate!',
             xpReward: 100,
             pointsReward: 50,
           },
@@ -1492,14 +1598,17 @@ function seedPhase3Defaults(): void {
             id: 'space_l4_galactic_warzone',
             levelNumber: 4,
             title: 'Galactic Warzone',
-            concept: 'Advanced Endgame Technique',
-            lore: 'Win difficult interstellar battles with limited material and precise king opposition.',
-            learningObjective: 'Take the vital opposition square with Kd4 to outflank the defending Black King.',
-            fenStart: '8/8/3k4/8/3K4/8/8/8 w - - 0 1',
+            concept: 'Advanced Endgame Technique & Pawn Race',
+            lore: 'Win difficult interstellar battles with limited material and precise calculation in a critical promotion race.',
+            learningObjective: 'Advance your passed pawn with 1. a7 and promote with check on 2. a8=Q+ before Black can queen.',
+            fenStart: '7k/8/P7/8/8/7p/8/K7 w - - 0 1',
             playerColor: 'w',
-            solutionMoves: ['Ke4'],
-            hints: ['Maintain opposition by stepping Ke4.'],
-            explanation: 'Taking opposition is the cornerstone of king and pawn endgame conversion.',
+            solutionMoves: ['a7', 'h2', 'a8=Q+'],
+            hints: [
+              'Every tempo in a pawn race matters. Push your a-pawn immediately!',
+              'Push 1. a7! When Black pushes 1...h2, play 2. a8=Q+ with check to dominate the board.',
+            ],
+            explanation: '1. a7! initiates the decisive pawn race. When Black races with 1...h2, 2. a8=Q+ promotes with check, giving White complete mastery of the board.',
             xpReward: 120,
             pointsReward: 60,
           },
@@ -1507,14 +1616,17 @@ function seedPhase3Defaults(): void {
             id: 'space_l5_final_frontier',
             levelNumber: 5,
             title: 'The Final Frontier',
-            concept: 'Grandmaster Master Trial',
+            concept: 'Grandmaster Master Trial & King Smother',
             lore: 'The ultimate test of everything you have learned across the universe. Claim your title as Galactic Grandmaster!',
-            learningObjective: 'Deliver the legendary checkmate to conquer Space Chess and earn eternal glory!',
-            fenStart: '6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1',
+            learningObjective: 'Unleash the decisive royal breakthrough with 1. Qxf7+ Kh8 followed by 2. Qxe8# to conquer Space Chess!',
+            fenStart: '4r1k1/ppp2ppp/8/4N2Q/8/8/PPP2PPP/4R1K1 w - - 0 1',
             playerColor: 'w',
-            solutionMoves: ['Ra8#'],
-            hints: ['The final galactic back-rank checkmate with Ra8#!'],
-            explanation: 'Checkmate! You have conquered Space Chess, earned the Galactic Grandmaster title, and mastered the cosmos!',
+            solutionMoves: ['Qxf7+', 'Kh8', 'Qxe8#'],
+            hints: [
+              'Strike at Black’s weakest point: the f7 pawn, supported by your knight on e5.',
+              'Play 1. Qxf7+! Black’s King is forced to h8. Finish with 2. Qxe8# for checkmate!',
+            ],
+            explanation: '1. Qxf7+ Kh8 2. Qxe8# combines queen and knight coordination with open e-file domination. You have conquered Space Chess, earned the Galactic Grandmaster title, and mastered the cosmos!',
             xpReward: 200,
             pointsReward: 100,
             unlockItemId: 'avatar_space_emperor',
@@ -1588,6 +1700,391 @@ function seedPhase3Defaults(): void {
   }
 
   repairSeededAdventureLevels();
+  ensureSpaceChessSeeded();
+  ensureEndgameWorldSeeded();
+  ensureSovereignGauntletSeeded();
+}
+
+function ensureEndgameWorldSeeded(): void {
+  const now = new Date().toISOString();
+
+  // Seed Endgame Grandmaster special title customization item if missing
+  const existingTitle = queryOne<{ id: string }>('SELECT id FROM customization_items WHERE id = ?', [
+    ENDGAME_TITLE_ITEM.id,
+  ]);
+  if (!existingTitle) {
+    runSql(
+      `INSERT INTO customization_items (
+        id, type, name, description, rarity, category, icon_or_image, points_cost, is_premium, unlock_type, unlock_threshold, is_active, sort_order, metadata_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, '{}', ?)`,
+      [
+        ENDGAME_TITLE_ITEM.id,
+        ENDGAME_TITLE_ITEM.type,
+        ENDGAME_TITLE_ITEM.name,
+        ENDGAME_TITLE_ITEM.description,
+        ENDGAME_TITLE_ITEM.rarity,
+        ENDGAME_TITLE_ITEM.category,
+        ENDGAME_TITLE_ITEM.iconOrImage,
+        ENDGAME_TITLE_ITEM.pointsCost,
+        ENDGAME_TITLE_ITEM.isPremium ? 1 : 0,
+        ENDGAME_TITLE_ITEM.unlockType,
+        ENDGAME_TITLE_ITEM.unlockThreshold,
+        ENDGAME_TITLE_ITEM.sortOrder,
+        now,
+      ]
+    );
+  }
+
+  // Seed Endgame World record if missing
+  const existingWorld = queryOne<{ id: string }>('SELECT id FROM adventure_worlds WHERE id = ?', [ENDGAME_WORLD_ID]);
+  if (!existingWorld) {
+    runSql(
+      `INSERT INTO adventure_worlds (
+        id, world_number, title, subtitle, description, theme_color, banner_image, required_stars, is_premium, is_published, sort_order, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+      [
+        ENDGAME_WORLD_ID,
+        8,
+        'Endgame World',
+        '5-Rank Endgame Mastery Campaign',
+        'Compete in full live chess games from curated endgame positions across 5 difficulty ranks—Beginner through Grandmaster.',
+        '#F59E0B',
+        '/src/assets/images/adventure_overworld_map_1798515162404.jpg',
+        25,
+        0,
+        8,
+        now,
+      ]
+    );
+  }
+
+  // Seed all 10 Endgame World levels without overwriting existing admin edits
+  for (const lvl of ENDGAME_LEVELS_SEED) {
+    const existing = queryOne<{ id: string }>('SELECT id FROM adventure_levels WHERE id = ?', [lvl.id]);
+    if (!existing) {
+      try {
+        new Chess(lvl.fenStart);
+      } catch (err) {
+        console.warn(`[phase3Db] Invalid FEN for endgame level ${lvl.id}:`, err);
+        continue;
+      }
+      runSql(
+        `INSERT INTO adventure_levels (
+          id, world_id, level_number, title, concept, lore, learning_objective, fen_start, player_color,
+          solution_moves_json, acceptable_lines_json, hints_json, explanation, xp_reward, points_reward,
+          unlock_item_id, sort_order, created_at, play_mode, difficulty_rank, ai_difficulty, objective_type,
+          is_published, briefing_json, postgame_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?, 'ai_game', ?, ?, ?, 1, ?, ?)`,
+        [
+          lvl.id,
+          lvl.worldId,
+          lvl.levelNumber,
+          lvl.title,
+          lvl.concept,
+          lvl.lore,
+          lvl.learningObjective,
+          lvl.fenStart,
+          lvl.playerColor,
+          JSON.stringify(lvl.solutionMoves),
+          JSON.stringify(lvl.hints),
+          lvl.explanation,
+          lvl.xpReward,
+          lvl.pointsReward,
+          lvl.unlockItemId,
+          lvl.levelNumber,
+          now,
+          lvl.difficultyRank,
+          lvl.aiDifficulty,
+          lvl.objectiveType,
+          JSON.stringify(lvl.briefing),
+          JSON.stringify(lvl.postgame),
+        ]
+      );
+    } else if (lvl.id === 'eg_l10_ultimate_challenge' && lvl.unlockItemId === null) {
+      runSql(
+        "UPDATE adventure_levels SET unlock_item_id = NULL WHERE id = 'eg_l10_ultimate_challenge' AND unlock_item_id = 'title_endgame_grandmaster'"
+      );
+    }
+  }
+}
+
+function ensureSovereignGauntletSeeded(): void {
+  const now = new Date().toISOString();
+
+  // Seed Sovereign of the 64 special title item if missing
+  const existingTitle = queryOne<{ id: string }>('SELECT id FROM customization_items WHERE id = ?', [
+    SOVEREIGN_TITLE_ITEM.id,
+  ]);
+  if (!existingTitle) {
+    runSql(
+      `INSERT INTO customization_items (
+        id, type, name, description, rarity, category, icon_or_image, points_cost, is_premium, unlock_type, unlock_threshold, is_active, sort_order, metadata_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, '{}', ?)`,
+      [
+        SOVEREIGN_TITLE_ITEM.id,
+        SOVEREIGN_TITLE_ITEM.type,
+        SOVEREIGN_TITLE_ITEM.name,
+        SOVEREIGN_TITLE_ITEM.description,
+        SOVEREIGN_TITLE_ITEM.rarity,
+        SOVEREIGN_TITLE_ITEM.category,
+        SOVEREIGN_TITLE_ITEM.iconOrImage,
+        SOVEREIGN_TITLE_ITEM.pointsCost,
+        SOVEREIGN_TITLE_ITEM.isPremium ? 1 : 0,
+        SOVEREIGN_TITLE_ITEM.unlockType,
+        SOVEREIGN_TITLE_ITEM.unlockThreshold,
+        SOVEREIGN_TITLE_ITEM.sortOrder,
+        now,
+      ]
+    );
+  }
+
+  // Seed World 9: The Sovereign Gauntlet if missing
+  const existingWorld = queryOne<{ id: string }>('SELECT id FROM adventure_worlds WHERE id = ?', [
+    SOVEREIGN_GAUNTLET_WORLD_ID,
+  ]);
+  if (!existingWorld) {
+    runSql(
+      `INSERT INTO adventure_worlds (
+        id, world_number, title, subtitle, description, theme_color, banner_image, required_stars, is_premium, is_published, sort_order, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+      [
+        SOVEREIGN_GAUNTLET_WORLD_ID,
+        9,
+        'The Sovereign Gauntlet',
+        'Final 3-Match Championship Trials',
+        'Unlocks after conquering Endgame World. Battle Beginner, Master, and Grandmaster AI in three complete full-board chess matches from Move 1 to Checkmate.',
+        '#E11D48',
+        '/src/assets/images/adventure_overworld_map_1798515162404.jpg',
+        0,
+        0,
+        9,
+        now,
+      ]
+    );
+  }
+
+  // Seed the 3 full-game trials idempotently
+  for (const lvl of SOVEREIGN_GAUNTLET_LEVELS_SEED) {
+    const existing = queryOne<{ id: string }>('SELECT id FROM adventure_levels WHERE id = ?', [lvl.id]);
+    if (!existing) {
+      runSql(
+        `INSERT INTO adventure_levels (
+          id, world_id, level_number, title, concept, lore, learning_objective, fen_start, player_color,
+          solution_moves_json, acceptable_lines_json, hints_json, explanation, xp_reward, points_reward,
+          unlock_item_id, sort_order, created_at, play_mode, difficulty_rank, ai_difficulty, objective_type,
+          is_published, briefing_json, postgame_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?, 'ai_game', ?, ?, ?, 1, ?, ?)`,
+        [
+          lvl.id,
+          lvl.worldId,
+          lvl.levelNumber,
+          lvl.title,
+          lvl.concept,
+          lvl.lore,
+          lvl.learningObjective,
+          lvl.fenStart,
+          lvl.playerColor,
+          JSON.stringify(lvl.solutionMoves),
+          JSON.stringify(lvl.hints),
+          lvl.explanation,
+          lvl.xpReward,
+          lvl.pointsReward,
+          lvl.unlockItemId,
+          lvl.levelNumber,
+          now,
+          lvl.difficultyRank,
+          lvl.aiDifficulty,
+          lvl.objectiveType,
+          JSON.stringify(lvl.briefing),
+          JSON.stringify(lvl.postgame),
+        ]
+      );
+    }
+  }
+}
+
+function ensureSpaceChessSeeded(): void {
+  const now = new Date().toISOString();
+  // Ensure world_space_chess exists in adventure_worlds with reachable required_stars
+  const spaceWorld = queryOne<{ id: string; required_stars: number }>(
+    "SELECT id, required_stars FROM adventure_worlds WHERE id = 'world_space_chess'"
+  );
+  if (!spaceWorld) {
+    runSql(
+      `INSERT INTO adventure_worlds (
+        id, world_number, title, subtitle, description, theme_color, banner_image, required_stars, is_premium, is_published, sort_order, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+      [
+        'world_space_chess',
+        7,
+        'Space Chess',
+        'Galactic Grandmaster Trial',
+        'The Chess Kingdoms were only the beginning. Travel beyond the stars and prove your mastery in the ultimate cosmic chess adventure.',
+        '#8B5CF6',
+        '/src/assets/images/adventure_overworld_map_1798515162404.jpg',
+        25,
+        0,
+        7,
+        now,
+      ]
+    );
+  } else if (spaceWorld.required_stars > 25) {
+    runSql("UPDATE adventure_worlds SET required_stars = 25 WHERE id = 'world_space_chess'");
+  }
+
+  // Ensure all 5 levels for world_space_chess are seeded
+  const spaceLevels = [
+    {
+      id: 'space_l1_asteroid_field',
+      worldId: 'world_space_chess',
+      levelNumber: 1,
+      title: 'Asteroid Field',
+      concept: 'Tactical Survival & Royal Fork',
+      lore: 'Navigate a dangerous asteroid field where every move matters. Calculate sharp tactical blows under intense cosmic pressure!',
+      learningObjective: 'Jump into the cosmic fray with Nc7+ to deliver a royal fork and win Black’s Queen!',
+      fenStart: '4k3/pp3ppp/q7/3N4/8/8/PPP2PPP/4K3 w - - 0 1',
+      playerColor: 'w' as const,
+      solutionMoves: ['Nc7+', 'Kd8', 'Nxa6'],
+      hints: [
+        'Look at the vulnerable c7 square and Black’s loose Queen on a6.',
+        'Play 1. Nc7+! After the Black King steps aside, capture the Queen with 2. Nxa6.',
+      ],
+      explanation: '1. Nc7+ delivers a devastating royal fork against Black’s King on e8 and Queen on a6. After 1...Kd8, 2. Nxa6 wins decisive material!',
+      xpReward: 80,
+      pointsReward: 40,
+      unlockItemId: null,
+    },
+    {
+      id: 'space_l2_nebula_fortress',
+      worldId: 'world_space_chess',
+      levelNumber: 2,
+      title: 'Nebula Fortress',
+      concept: 'Strategic Deflection & Opera Mate',
+      lore: 'Defend and conquer a futuristic cosmic fortress through deep positional coordination and sacrifice.',
+      learningObjective: 'Sacrifice your Queen with Qb8+ to deflect Black’s defending knight and deliver the historic Opera checkmate!',
+      fenStart: '4kb1r/p2n1ppp/4p3/4P1B1/8/1Q6/PP3PPP/3R2K1 w k - 0 1',
+      playerColor: 'w' as const,
+      solutionMoves: ['Qb8+', 'Nxb8', 'Rd8#'],
+      hints: [
+        'Black’s King is pinned to the back rank. How can you deflect the knight on d7?',
+        'Play the immortal sacrifice 1. Qb8+! When 1...Nxb8 recaptures, strike with 2. Rd8#.',
+      ],
+      explanation: '1. Qb8+! is Paul Morphy’s legendary Opera deflection sacrifice. Black’s knight is forced to capture 1...Nxb8, allowing 2. Rd8# supported by the dark-squared bishop!',
+      xpReward: 90,
+      pointsReward: 45,
+      unlockItemId: null,
+    },
+    {
+      id: 'space_l3_black_hole',
+      worldId: 'world_space_chess',
+      levelNumber: 3,
+      title: 'Black Hole',
+      concept: 'Calculation Chamber & Forced Decisive Blow',
+      lore: 'Survive the gravitational pull of a supermassive black hole where one inaccurate move drops you past the event horizon.',
+      learningObjective: 'Execute the forced Queen sacrifice 1. Qxe8+ to pull Black’s queen into the gravitational trap and finish with 2. Rxe8#.',
+      fenStart: '3qr1k1/5ppp/8/8/4Q3/8/5PPP/4R1K1 w - - 0 1',
+      playerColor: 'w' as const,
+      solutionMoves: ['Qxe8+', 'Qxe8', 'Rxe8#'],
+      hints: [
+        'Calculate the forced capture sequence on e8.',
+        'Play 1. Qxe8+! Black must play 1...Qxe8, leaving 2. Rxe8# as checkmate.',
+      ],
+      explanation: '1. Qxe8+! drags Black’s Queen into a forced back-rank deflection. After 1...Qxe8, 2. Rxe8# delivers inescapable checkmate!',
+      xpReward: 100,
+      pointsReward: 50,
+      unlockItemId: null,
+    },
+    {
+      id: 'space_l4_galactic_warzone',
+      worldId: 'world_space_chess',
+      levelNumber: 4,
+      title: 'Galactic Warzone',
+      concept: 'Advanced Endgame Technique & Pawn Race',
+      lore: 'Win difficult interstellar battles with limited material and precise calculation in a critical promotion race.',
+      learningObjective: 'Advance your passed pawn with 1. a7 and promote with check on 2. a8=Q+ before Black can queen.',
+      fenStart: '7k/8/P7/8/8/7p/8/K7 w - - 0 1',
+      playerColor: 'w' as const,
+      solutionMoves: ['a7', 'h2', 'a8=Q+'],
+      hints: [
+        'Every tempo in a pawn race matters. Push your a-pawn immediately!',
+        'Push 1. a7! When Black pushes 1...h2, play 2. a8=Q+ with check to dominate the board.',
+      ],
+      explanation: '1. a7! initiates the decisive pawn race. When Black races with 1...h2, 2. a8=Q+ promotes with check, giving White complete mastery of the board.',
+      xpReward: 120,
+      pointsReward: 60,
+      unlockItemId: null,
+    },
+    {
+      id: 'space_l5_final_frontier',
+      worldId: 'world_space_chess',
+      levelNumber: 5,
+      title: 'The Final Frontier',
+      concept: 'Grandmaster Master Trial & King Smother',
+      lore: 'The ultimate test of everything you have learned across the universe. Claim your title as Galactic Grandmaster!',
+      learningObjective: 'Unleash the decisive royal breakthrough with 1. Qxf7+ Kh8 followed by 2. Qxe8# to conquer Space Chess!',
+      fenStart: '4r1k1/ppp2ppp/8/4N2Q/8/8/PPP2PPP/4R1K1 w - - 0 1',
+      playerColor: 'w' as const,
+      solutionMoves: ['Qxf7+', 'Kh8', 'Qxe8#'],
+      hints: [
+        'Strike at Black’s weakest point: the f7 pawn, supported by your knight on e5.',
+        'Play 1. Qxf7+! Black’s King is forced to h8. Finish with 2. Qxe8# for checkmate!',
+      ],
+      explanation: '1. Qxf7+ Kh8 2. Qxe8# combines queen and knight coordination with open e-file domination. You have conquered Space Chess, earned the Galactic Grandmaster title, and mastered the cosmos!',
+      xpReward: 200,
+      pointsReward: 100,
+      unlockItemId: 'avatar_space_emperor',
+    },
+  ];
+
+  for (const lvl of spaceLevels) {
+    const existing = queryOne<{ id: string }>('SELECT id FROM adventure_levels WHERE id = ?', [lvl.id]);
+    if (!existing) {
+      runSql(
+        `INSERT INTO adventure_levels (
+          id, world_id, level_number, title, concept, lore, learning_objective, fen_start, player_color, solution_moves_json, acceptable_lines_json, hints_json, explanation, xp_reward, points_reward, unlock_item_id, sort_order, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          lvl.id,
+          lvl.worldId,
+          lvl.levelNumber,
+          lvl.title,
+          lvl.concept,
+          lvl.lore,
+          lvl.learningObjective,
+          lvl.fenStart,
+          lvl.playerColor,
+          JSON.stringify(lvl.solutionMoves),
+          JSON.stringify(lvl.hints),
+          lvl.explanation,
+          lvl.xpReward,
+          lvl.pointsReward,
+          lvl.unlockItemId,
+          lvl.levelNumber,
+          now,
+        ]
+      );
+    } else {
+      runSql(
+        `UPDATE adventure_levels
+         SET title = ?, concept = ?, lore = ?, learning_objective = ?, fen_start = ?, solution_moves_json = ?, hints_json = ?, explanation = ?, xp_reward = ?, points_reward = ?, unlock_item_id = ?
+         WHERE id = ?`,
+        [
+          lvl.title,
+          lvl.concept,
+          lvl.lore,
+          lvl.learningObjective,
+          lvl.fenStart,
+          JSON.stringify(lvl.solutionMoves),
+          JSON.stringify(lvl.hints),
+          lvl.explanation,
+          lvl.xpReward,
+          lvl.pointsReward,
+          lvl.unlockItemId,
+          lvl.id,
+        ]
+      );
+    }
+  }
 }
 
 function repairSeededAdventureLevels(): void {
@@ -1986,7 +2483,16 @@ export function getUserTotalAdventureStars(userId: string): number {
   return row?.total || 0;
 }
 
-export function getAdventureWorldsForUser(userId: string | null, isPremiumUser: boolean): AdventureWorld[] {
+export function getAdventureWorldsForUser(
+  userId: string | null,
+  isPremiumUser: boolean,
+  isAdminUser = false,
+  includeDisabled = false
+): AdventureWorld[] {
+  const worldsQuery =
+    isAdminUser || includeDisabled
+      ? 'SELECT * FROM adventure_worlds ORDER BY sort_order ASC, world_number ASC'
+      : 'SELECT * FROM adventure_worlds WHERE is_published = 1 ORDER BY sort_order ASC, world_number ASC';
   const worlds = queryAll<{
     id: string;
     world_number: number;
@@ -1999,14 +2505,70 @@ export function getAdventureWorldsForUser(userId: string | null, isPremiumUser: 
     is_premium: number;
     is_published: number;
     sort_order: number;
-  }>('SELECT * FROM adventure_worlds WHERE is_published = 1 ORDER BY sort_order ASC, world_number ASC');
+  }>(worldsQuery);
 
   const userStarsTotal = userId ? getUserTotalAdventureStars(userId) : 0;
   const config = getPhase3Config();
 
-  return worlds.map((w) => {
+  const userClearedZenith = userId
+    ? Boolean(
+        queryOne<{ c: number }>(
+          "SELECT COUNT(*) as c FROM adventure_progress WHERE user_id = ? AND (level_id = 'w6_l5_zenith_boss' OR world_id = 'world_grandmaster_castle') AND stars > 0",
+          [userId]
+        )?.c
+      )
+    : false;
+
+  const userClearedSpaceChess = userId
+    ? Boolean(
+        queryOne<{ c: number }>(
+          "SELECT COUNT(*) as c FROM adventure_progress WHERE user_id = ? AND level_id = 'space_l5_final_frontier' AND stars > 0",
+          [userId]
+        )?.c
+      )
+    : false;
+
+  let userCompletedEndgameWorld = false;
+  if (userId) {
+    const pubEg = queryOne<{ c: number }>(
+      'SELECT COUNT(*) as c FROM adventure_levels WHERE world_id = ? AND COALESCE(is_published, 1) = 1',
+      [ENDGAME_WORLD_ID]
+    );
+    const doneEg = queryOne<{ c: number }>(
+      `SELECT COUNT(DISTINCT ap.level_id) as c
+       FROM adventure_progress ap
+       JOIN adventure_levels al ON al.id = ap.level_id
+       WHERE ap.user_id = ? AND ap.world_id = ? AND ap.stars > 0 AND COALESCE(al.is_published, 1) = 1`,
+      [userId, ENDGAME_WORLD_ID]
+    );
+    userCompletedEndgameWorld = (pubEg?.c || 0) > 0 && (doneEg?.c || 0) >= (pubEg?.c || 0);
+  }
+
+  const overrides = new Map<string, 'grant' | 'revoke'>();
+  if (userId) {
+    const ovRows = queryAll<{ world_id: string; access_mode: string }>(
+      'SELECT world_id, access_mode FROM adventure_world_access_overrides WHERE user_id = ?',
+      [userId]
+    );
+    for (const ov of ovRows) {
+      if (ov.access_mode === 'grant' || ov.access_mode === 'revoke') {
+        overrides.set(ov.world_id, ov.access_mode);
+      }
+    }
+  }
+
+  let prevWorldCompleted = true;
+
+  const mapped: AdventureWorld[] = [];
+  for (const w of worlds) {
+    if (w.id === ENDGAME_WORLD_ID && !config.endgameWorldEnabled && !includeDisabled && !isAdminUser) {
+      continue;
+    }
+
     const levelStats = queryOne<{ count: number }>(
-      'SELECT COUNT(*) as count FROM adventure_levels WHERE world_id = ?',
+      isAdminUser || includeDisabled
+        ? 'SELECT COUNT(*) as count FROM adventure_levels WHERE world_id = ?'
+        : 'SELECT COUNT(*) as count FROM adventure_levels WHERE world_id = ? AND COALESCE(is_published, 1) = 1',
       [w.id]
     );
 
@@ -2021,15 +2583,38 @@ export function getAdventureWorldsForUser(userId: string | null, isPremiumUser: 
       userCompletedCount = prog?.comp || 0;
     }
 
-    // World unlock logic:
-    // 1. World 1 is always unlocked.
-    // 2. Stars threshold must be met.
-    // 3. Premium world requires isPremiumUser OR admin config.
-    const meetsStars = userStarsTotal >= w.required_stars;
+    const effectiveReqStars =
+      w.id === ENDGAME_WORLD_ID ? config.endgameWorldRequiredStars : w.required_stars;
+    const meetsStars = userStarsTotal >= effectiveReqStars;
     const meetsPremium = !w.is_premium || isPremiumUser || w.world_number <= config.freeWorldsLimit;
-    const isUnlocked = (w.world_number === 1 || meetsStars) && meetsPremium;
 
-    return {
+    let isUnlocked = false;
+    if (isAdminUser) {
+      isUnlocked = true;
+    } else if (w.world_number === 1) {
+      isUnlocked = true;
+    } else if (w.id === 'world_space_chess' || w.world_number === 7) {
+      isUnlocked = userClearedZenith || isPremiumUser || meetsStars || userStarsTotal >= 20;
+    } else if (w.id === ENDGAME_WORLD_ID || w.world_number === 8) {
+      isUnlocked =
+        (meetsStars || userClearedSpaceChess || userClearedZenith || isPremiumUser) &&
+        meetsPremium;
+    } else if (w.id === SOVEREIGN_GAUNTLET_WORLD_ID || w.world_number === 9) {
+      // Final world unlocks strictly after completing Endgame World (unless granted manually by admin)
+      isUnlocked = userCompletedEndgameWorld;
+    } else {
+      isUnlocked = (meetsStars || prevWorldCompleted || isPremiumUser) && meetsPremium;
+    }
+
+    const accessOverride = overrides.get(w.id) ?? null;
+    if (!isAdminUser) {
+      if (accessOverride === 'grant') isUnlocked = true;
+      if (accessOverride === 'revoke') isUnlocked = false;
+    }
+
+    prevWorldCompleted = userCompletedCount >= (levelStats?.count || 1);
+
+    mapped.push({
       id: w.id,
       worldNumber: w.world_number,
       title: w.title,
@@ -2037,7 +2622,7 @@ export function getAdventureWorldsForUser(userId: string | null, isPremiumUser: 
       description: w.description,
       themeColor: w.theme_color,
       bannerImage: w.banner_image,
-      requiredStars: w.required_stars,
+      requiredStars: effectiveReqStars,
       isPremium: Boolean(w.is_premium),
       isPublished: Boolean(w.is_published),
       sortOrder: w.sort_order,
@@ -2045,14 +2630,19 @@ export function getAdventureWorldsForUser(userId: string | null, isPremiumUser: 
       userStars,
       userCompletedCount,
       isUnlocked,
-    };
-  });
+      accessOverride,
+    });
+  }
+
+  return mapped;
 }
 
 export function getAdventureLevelsForWorld(
   worldId: string,
-  userId: string | null
+  userId: string | null,
+  includeUnpublished = false
 ): AdventureLevel[] {
+  const publishFilter = includeUnpublished ? '' : 'AND COALESCE(is_published, 1) = 1';
   const levels = queryAll<{
     id: string;
     world_id: string;
@@ -2071,7 +2661,17 @@ export function getAdventureLevelsForWorld(
     points_reward: number;
     unlock_item_id: string | null;
     sort_order: number;
-  }>('SELECT * FROM adventure_levels WHERE world_id = ? ORDER BY sort_order ASC, level_number ASC', [worldId]);
+    play_mode?: string;
+    difficulty_rank?: string;
+    ai_difficulty?: string;
+    objective_type?: string;
+    is_published?: number;
+    briefing_json?: string;
+    postgame_json?: string;
+  }>(
+    `SELECT * FROM adventure_levels WHERE world_id = ? ${publishFilter} ORDER BY sort_order ASC, level_number ASC`,
+    [worldId]
+  );
 
   const userProgressMap = new Map<string, { stars: number; score: number }>();
   if (userId) {
@@ -2086,6 +2686,21 @@ export function getAdventureLevelsForWorld(
 
   return levels.map((lvl) => {
     const prog = userProgressMap.get(lvl.id);
+    let briefing: EndgameBriefing | null = null;
+    let postgame: EndgamePostGameNotes | null = null;
+    try {
+      const parsedB = JSON.parse(lvl.briefing_json || '{}');
+      if (parsedB && parsedB.endgameType) briefing = parsedB as EndgameBriefing;
+    } catch {
+      briefing = null;
+    }
+    try {
+      const parsedP = JSON.parse(lvl.postgame_json || '{}');
+      if (parsedP && parsedP.goodPlayNote) postgame = parsedP as EndgamePostGameNotes;
+    } catch {
+      postgame = null;
+    }
+
     return {
       id: lvl.id,
       worldId: lvl.world_id,
@@ -2104,11 +2719,28 @@ export function getAdventureLevelsForWorld(
       pointsReward: lvl.points_reward,
       unlockItemId: lvl.unlock_item_id,
       sortOrder: lvl.sort_order,
+      playMode: (lvl.play_mode === 'ai_game' ? 'ai_game' : 'puzzle') as 'puzzle' | 'ai_game',
+      difficultyRank: (lvl.difficulty_rank || '') as EndgameDifficultyRank | '',
+      aiDifficulty: (lvl.ai_difficulty || '') as EndgameAiDifficulty | '',
+      objectiveType: (lvl.objective_type === 'defend' ? 'defend' : 'win') as 'win' | 'defend',
+      isPublished: lvl.is_published !== 0,
+      briefing,
+      postgame,
       userStars: prog?.stars ?? 0,
       userScore: prog?.score ?? 0,
       userCompleted: (prog?.stars ?? 0) > 0,
     };
   });
+}
+
+export function computeEndgameStars(
+  accuracy: number,
+  hintsUsed: number,
+  rules: EndgameStarRules = getPhase3Config().endgameStarRules
+): number {
+  if (hintsUsed <= rules.threeStarMaxHints && accuracy >= rules.threeStarMinAccuracy) return 3;
+  if (hintsUsed <= rules.twoStarMaxHints && accuracy >= rules.twoStarMinAccuracy) return 2;
+  return 1;
 }
 
 export function recordAdventureLevelAttempt(input: {
@@ -2118,6 +2750,7 @@ export function recordAdventureLevelAttempt(input: {
   starsEarned: number;
   hintsUsed: number;
   movesTaken: number;
+  accuracy?: number;
 }): {
   isFirstCompletion: boolean;
   improvedStars: number;
@@ -2157,7 +2790,10 @@ export function recordAdventureLevelAttempt(input: {
 
   // Update or insert progress
   const finalStars = Math.max(prevStars, input.starsEarned);
-  const calcScore = Math.max(100, 1000 - input.hintsUsed * 150 - Math.max(0, input.movesTaken - 5) * 50);
+  const calcScore =
+    typeof input.accuracy === 'number' && input.accuracy > 0
+      ? Math.max(100, Math.round(input.accuracy * 10) + finalStars * 100 - input.hintsUsed * 50)
+      : Math.max(100, 1000 - input.hintsUsed * 150 - Math.max(0, input.movesTaken - 5) * 50);
 
   runSql(
     `INSERT INTO adventure_progress (
@@ -2182,11 +2818,13 @@ export function recordAdventureLevelAttempt(input: {
     ]
   );
 
-  // If milestone level unlocks an item, unlock it
-  if (level?.unlock_item_id && isFirstCompletion) {
-    unlockItemForUser(input.userId, level.unlock_item_id, 'adventure_star');
-    const it = queryOne<{ name: string }>('SELECT name FROM customization_items WHERE id = ?', [level.unlock_item_id]);
-    if (it) unlockedItemName = it.name;
+  // If milestone level unlocks an item, unlock it idempotently
+  if (level?.unlock_item_id && input.starsEarned > 0) {
+    const unlockedNow = unlockItemForUser(input.userId, level.unlock_item_id, 'adventure_star');
+    if (unlockedNow || isFirstCompletion) {
+      const it = queryOne<{ name: string }>('SELECT name FROM customization_items WHERE id = ?', [level.unlock_item_id]);
+      if (it) unlockedItemName = it.name;
+    }
   }
 
   return {
@@ -2196,4 +2834,507 @@ export function recordAdventureLevelAttempt(input: {
     pointsAwarded,
     unlockedItemName,
   };
+}
+
+export function saveAdventureActiveGame(input: {
+  userId: string;
+  levelId: string;
+  worldId: string;
+  fen: string;
+  moves: string[];
+  evalHistory: number[];
+  hintsUsed: number;
+}): void {
+  const now = new Date().toISOString();
+  runSql(
+    `INSERT INTO adventure_active_games (
+      user_id, level_id, world_id, fen, moves_json, eval_history_json, hints_used, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(user_id, level_id) DO UPDATE SET
+      fen = excluded.fen,
+      moves_json = excluded.moves_json,
+      eval_history_json = excluded.eval_history_json,
+      hints_used = excluded.hints_used,
+      updated_at = excluded.updated_at`,
+    [
+      input.userId,
+      input.levelId,
+      input.worldId,
+      input.fen,
+      JSON.stringify(input.moves),
+      JSON.stringify(input.evalHistory),
+      Math.max(0, input.hintsUsed),
+      now,
+    ]
+  );
+}
+
+export function getAdventureActiveGame(
+  userId: string,
+  levelId: string
+): { fen: string; moves: string[]; evalHistory: number[]; hintsUsed: number; updatedAt: string } | null {
+  const row = queryOne<{
+    fen: string;
+    moves_json: string;
+    eval_history_json: string;
+    hints_used: number;
+    updated_at: string;
+  }>('SELECT fen, moves_json, eval_history_json, hints_used, updated_at FROM adventure_active_games WHERE user_id = ? AND level_id = ?', [
+    userId,
+    levelId,
+  ]);
+  if (!row) return null;
+  return {
+    fen: row.fen,
+    moves: JSON.parse(row.moves_json || '[]'),
+    evalHistory: JSON.parse(row.eval_history_json || '[]'),
+    hintsUsed: row.hints_used || 0,
+    updatedAt: row.updated_at,
+  };
+}
+
+export function deleteAdventureActiveGame(userId: string, levelId: string): void {
+  runSql('DELETE FROM adventure_active_games WHERE user_id = ? AND level_id = ?', [userId, levelId]);
+}
+
+export function logAdventureAttempt(input: {
+  userId: string;
+  worldId: string;
+  levelId: string;
+  aiDifficulty: string;
+  outcome: 'win' | 'draw' | 'loss';
+  stars: number;
+  accuracy: number;
+  hintsUsed: number;
+  movesTaken: number;
+}): void {
+  const id = `att_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  runSql(
+    `INSERT INTO adventure_attempt_logs (
+      id, user_id, world_id, level_id, ai_difficulty, outcome, stars, accuracy, hints_used, moves_taken, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      id,
+      input.userId,
+      input.worldId,
+      input.levelId,
+      input.aiDifficulty,
+      input.outcome,
+      input.stars,
+      Math.max(0, Math.min(100, Math.round(input.accuracy))),
+      Math.max(0, input.hintsUsed),
+      Math.max(0, input.movesTaken),
+      new Date().toISOString(),
+    ]
+  );
+}
+
+export function evaluateEndgameAchievementsAndTitle(
+  userId: string,
+  loadUserState: (id: string) => AcademyUser | null,
+  saveUserStateToDb: (id: string, state: AcademyUser, role: 'learner' | 'admin') => AcademyUser
+): {
+  newlyUnlockedAchievements: Array<{ id: string; title: string; xpBonus: number }>;
+  unlockedTitleName: string | null;
+} {
+  const completedRows = queryAll<{ level_id: string; stars: number }>(
+    'SELECT level_id, stars FROM adventure_progress WHERE user_id = ? AND world_id = ? AND stars > 0',
+    [userId, ENDGAME_WORLD_ID]
+  );
+  const completedIds = new Set(completedRows.map((r) => r.level_id));
+  const publishedEndgameLvls = queryAll<{ id: string }>(
+    'SELECT id FROM adventure_levels WHERE world_id = ? AND COALESCE(is_published, 1) = 1',
+    [ENDGAME_WORLD_ID]
+  );
+
+  const earnedKeys = new Set<string>();
+  if (completedIds.size >= 1) earnedKeys.add('eg_apprentice');
+  if (completedIds.has('eg_l1_king_pawn') && completedIds.has('eg_l5_advanced_pawns')) {
+    earnedKeys.add('eg_pawn_master');
+  }
+  if (completedIds.has('eg_l2_rook_intro') && completedIds.has('eg_l6_advanced_rooks')) {
+    earnedKeys.add('eg_rook_specialist');
+  }
+  if (
+    ['eg_l1_king_pawn', 'eg_l2_rook_intro', 'eg_l3_knight_bishop', 'eg_l4_material_advantage', 'eg_l5_advanced_pawns', 'eg_l6_advanced_rooks'].every(
+      (id) => completedIds.has(id)
+    )
+  ) {
+    earnedKeys.add('eg_expert');
+  }
+  if (completedIds.has('eg_l8_defensive_mastery')) {
+    earnedKeys.add('eg_master_defender');
+  }
+  if (completedIds.has('eg_l9_gm_calculation') && completedIds.has('eg_l10_ultimate_challenge')) {
+    earnedKeys.add('eg_gm_champion');
+  }
+  const allCompleted =
+    publishedEndgameLvls.length > 0 && publishedEndgameLvls.every((l) => completedIds.has(l.id));
+  if (allCompleted) {
+    earnedKeys.add('eg_world_conqueror');
+  }
+
+  let unlockedTitleName: string | null = null;
+  if (allCompleted) {
+    const unlockedNow = unlockItemForUser(userId, ENDGAME_TITLE_ITEM.id, 'endgame_world_conqueror');
+    if (unlockedNow) unlockedTitleName = ENDGAME_TITLE_ITEM.name;
+  }
+
+  const user = loadUserState(userId);
+  if (!user) return { newlyUnlockedAchievements: [], unlockedTitleName };
+
+  const now = new Date().toISOString();
+  const newlyUnlockedAchievements: Array<{ id: string; title: string; xpBonus: number }> = [];
+  let bonusXpTotal = 0;
+
+  const updatedAchievements = (user.achievements || []).map((a) => {
+    if (earnedKeys.has(a.id) && !a.unlocked) {
+      newlyUnlockedAchievements.push({ id: a.id, title: a.title, xpBonus: a.xpBonus });
+      bonusXpTotal += a.xpBonus || 0;
+      return { ...a, unlocked: true, unlockedAt: now };
+    }
+    return a;
+  });
+
+  if (newlyUnlockedAchievements.length > 0) {
+    user.achievements = updatedAchievements;
+    user.xp = (user.xp || 0) + bonusXpTotal;
+    saveUserStateToDb(userId, user, user.role);
+  }
+
+  return { newlyUnlockedAchievements, unlockedTitleName };
+}
+
+export function evaluateSovereignGauntletRewards(
+  userId: string,
+  loadUserState: (id: string) => AcademyUser | null,
+  saveUserStateToDb: (id: string, state: AcademyUser, role: 'learner' | 'admin') => void
+): {
+  newlyUnlockedAchievements: Array<{ id: string; title: string; xpBonus: number }>;
+  unlockedTitleName: string | null;
+} {
+  const completedRows = queryAll<{ level_id: string }>(
+    'SELECT level_id FROM adventure_progress WHERE user_id = ? AND world_id = ? AND stars > 0',
+    [userId, SOVEREIGN_GAUNTLET_WORLD_ID]
+  );
+  const completedIds = new Set(completedRows.map((r) => r.level_id));
+  const publishedLvls = queryAll<{ id: string }>(
+    'SELECT id FROM adventure_levels WHERE world_id = ? AND COALESCE(is_published, 1) = 1',
+    [SOVEREIGN_GAUNTLET_WORLD_ID]
+  );
+  const allCompleted = publishedLvls.length > 0 && publishedLvls.every((l) => completedIds.has(l.id));
+  if (!allCompleted) return { newlyUnlockedAchievements: [], unlockedTitleName: null };
+
+  let unlockedTitleName: string | null = null;
+  const unlockedNow = unlockItemForUser(userId, SOVEREIGN_TITLE_ITEM.id, 'sovereign_gauntlet_champion');
+  if (unlockedNow) unlockedTitleName = SOVEREIGN_TITLE_ITEM.name;
+
+  const user = loadUserState(userId);
+  if (!user) return { newlyUnlockedAchievements: [], unlockedTitleName };
+
+  const now = new Date().toISOString();
+  const newlyUnlockedAchievements: Array<{ id: string; title: string; xpBonus: number }> = [];
+  let bonusXpTotal = 0;
+
+  const updatedAchievements = (user.achievements || []).map((a) => {
+    if (a.id === 'sg_gauntlet_victor' && !a.unlocked) {
+      newlyUnlockedAchievements.push({ id: a.id, title: a.title, xpBonus: a.xpBonus });
+      bonusXpTotal += a.xpBonus || 0;
+      return { ...a, unlocked: true, unlockedAt: now };
+    }
+    return a;
+  });
+
+  if (newlyUnlockedAchievements.length > 0) {
+    user.achievements = updatedAchievements;
+    user.xp = (user.xp || 0) + bonusXpTotal;
+    saveUserStateToDb(userId, user, user.role);
+  }
+
+  return { newlyUnlockedAchievements, unlockedTitleName };
+}
+
+export function getEndgameWorldAdminOverview(): {
+  config: Phase3Config;
+  world: AdventureWorld | null;
+  levels: AdventureLevel[];
+  analytics: {
+    totalCompletions: number;
+    totalAttempts: number;
+    uniquePlayers: number;
+    avgAccuracy: number;
+    levelStats: Array<{
+      levelId: string;
+      title: string;
+      levelNumber: number;
+      aiDifficulty: string;
+      completedUsers: number;
+      avgStars: number;
+      attempts: number;
+      wins: number;
+      draws: number;
+      losses: number;
+      winRatePct: number;
+      avgAccuracy: number;
+    }>;
+    difficultyStats: Array<{
+      aiDifficulty: string;
+      attempts: number;
+      wins: number;
+      draws: number;
+      losses: number;
+      winRatePct: number;
+      avgAccuracy: number;
+    }>;
+    playerStats: Array<{
+      userId: string;
+      name: string;
+      email: string;
+      completedCount: number;
+      starsTotal: number;
+      attemptsCount: number;
+      avgAccuracy: number;
+      hasTitle: boolean;
+      accessOverride: 'grant' | 'revoke' | null;
+    }>;
+  };
+} {
+  const config = getPhase3Config();
+  const worldRow = queryOne<{
+    id: string;
+    world_number: number;
+    title: string;
+    subtitle: string;
+    description: string;
+    theme_color: string;
+    banner_image: string;
+    required_stars: number;
+    is_premium: number;
+    is_published: number;
+    sort_order: number;
+  }>('SELECT * FROM adventure_worlds WHERE id = ?', [ENDGAME_WORLD_ID]);
+
+  const levels = getAdventureLevelsForWorld(ENDGAME_WORLD_ID, null, true);
+
+  const totalCompRow = queryOne<{ c: number }>(
+    'SELECT COUNT(*) as c FROM adventure_progress WHERE world_id = ? AND stars > 0',
+    [ENDGAME_WORLD_ID]
+  );
+  const totalAttRow = queryOne<{ c: number; avgAcc: number }>(
+    'SELECT COUNT(*) as c, COALESCE(AVG(accuracy), 0) as avgAcc FROM adventure_attempt_logs WHERE world_id = ?',
+    [ENDGAME_WORLD_ID]
+  );
+  const uniquePlayersRow = queryOne<{ c: number }>(
+    `SELECT COUNT(DISTINCT user_id) as c FROM (
+      SELECT user_id FROM adventure_progress WHERE world_id = ?
+      UNION
+      SELECT user_id FROM adventure_attempt_logs WHERE world_id = ?
+    )`,
+    [ENDGAME_WORLD_ID, ENDGAME_WORLD_ID]
+  );
+
+  const levelStats = levels.map((lvl) => {
+    const progRow = queryOne<{ comp: number; avgStars: number }>(
+      'SELECT COUNT(*) as comp, COALESCE(AVG(stars), 0) as avgStars FROM adventure_progress WHERE level_id = ? AND stars > 0',
+      [lvl.id]
+    );
+    const attRow = queryOne<{
+      att: number;
+      wins: number;
+      draws: number;
+      losses: number;
+      avgAcc: number;
+    }>(
+      `SELECT
+        COUNT(*) as att,
+        SUM(CASE WHEN outcome = 'win' THEN 1 ELSE 0 END) as wins,
+        SUM(CASE WHEN outcome = 'draw' THEN 1 ELSE 0 END) as draws,
+        SUM(CASE WHEN outcome = 'loss' THEN 1 ELSE 0 END) as losses,
+        COALESCE(AVG(accuracy), 0) as avgAcc
+       FROM adventure_attempt_logs WHERE level_id = ?`,
+      [lvl.id]
+    );
+    const attCount = attRow?.att || 0;
+    const wins = attRow?.wins || 0;
+    const draws = attRow?.draws || 0;
+    const losses = attRow?.losses || 0;
+    const successCount = lvl.objectiveType === 'defend' ? wins + draws : wins;
+    return {
+      levelId: lvl.id,
+      title: lvl.title,
+      levelNumber: lvl.levelNumber,
+      aiDifficulty: lvl.aiDifficulty || 'beginner',
+      completedUsers: progRow?.comp || 0,
+      avgStars: Math.round((progRow?.avgStars || 0) * 10) / 10,
+      attempts: attCount,
+      wins,
+      draws,
+      losses,
+      winRatePct: attCount > 0 ? Math.round((successCount / attCount) * 100) : 0,
+      avgAccuracy: Math.round(attRow?.avgAcc || 0),
+    };
+  });
+
+  const diffRows = queryAll<{
+    ai_difficulty: string;
+    att: number;
+    wins: number;
+    draws: number;
+    losses: number;
+    avgAcc: number;
+  }>(
+    `SELECT
+      COALESCE(NULLIF(ai_difficulty, ''), 'unspecified') as ai_difficulty,
+      COUNT(*) as att,
+      SUM(CASE WHEN outcome = 'win' THEN 1 ELSE 0 END) as wins,
+      SUM(CASE WHEN outcome = 'draw' THEN 1 ELSE 0 END) as draws,
+      SUM(CASE WHEN outcome = 'loss' THEN 1 ELSE 0 END) as losses,
+      COALESCE(AVG(accuracy), 0) as avgAcc
+     FROM adventure_attempt_logs
+     WHERE world_id = ?
+     GROUP BY ai_difficulty`,
+    [ENDGAME_WORLD_ID]
+  );
+
+  const playerRows = queryAll<{
+    id: string;
+    name: string;
+    email: string;
+  }>('SELECT id, name, email FROM academy_users ORDER BY updated_at DESC LIMIT 50');
+
+  const playerStats = playerRows.map((u) => {
+    const prog = queryOne<{ comp: number; stars: number }>(
+      'SELECT COUNT(*) as comp, COALESCE(SUM(stars), 0) as stars FROM adventure_progress WHERE user_id = ? AND world_id = ? AND stars > 0',
+      [u.id, ENDGAME_WORLD_ID]
+    );
+    const att = queryOne<{ c: number; avgAcc: number }>(
+      'SELECT COUNT(*) as c, COALESCE(AVG(accuracy), 0) as avgAcc FROM adventure_attempt_logs WHERE user_id = ? AND world_id = ?',
+      [u.id, ENDGAME_WORLD_ID]
+    );
+    const titleOwned = Boolean(
+      queryOne('SELECT item_id FROM user_unlocked_customizations WHERE user_id = ? AND item_id = ?', [
+        u.id,
+        ENDGAME_TITLE_ITEM.id,
+      ])
+    );
+    const ov = queryOne<{ access_mode: string }>(
+      'SELECT access_mode FROM adventure_world_access_overrides WHERE user_id = ? AND world_id = ?',
+      [u.id, ENDGAME_WORLD_ID]
+    );
+    return {
+      userId: u.id,
+      name: u.name,
+      email: u.email,
+      completedCount: prog?.comp || 0,
+      starsTotal: prog?.stars || 0,
+      attemptsCount: att?.c || 0,
+      avgAccuracy: Math.round(att?.avgAcc || 0),
+      hasTitle: titleOwned,
+      accessOverride: (ov?.access_mode === 'grant' || ov?.access_mode === 'revoke' ? ov.access_mode : null) as
+        | 'grant'
+        | 'revoke'
+        | null,
+    };
+  });
+
+  return {
+    config,
+    world: worldRow
+      ? {
+          id: worldRow.id,
+          worldNumber: worldRow.world_number,
+          title: worldRow.title,
+          subtitle: worldRow.subtitle,
+          description: worldRow.description,
+          themeColor: worldRow.theme_color,
+          bannerImage: worldRow.banner_image,
+          requiredStars: config.endgameWorldRequiredStars,
+          isPremium: Boolean(worldRow.is_premium),
+          isPublished: config.endgameWorldEnabled && Boolean(worldRow.is_published),
+          sortOrder: worldRow.sort_order,
+          levelsCount: levels.length,
+        }
+      : null,
+    levels,
+    analytics: {
+      totalCompletions: totalCompRow?.c || 0,
+      totalAttempts: totalAttRow?.c || 0,
+      uniquePlayers: uniquePlayersRow?.c || 0,
+      avgAccuracy: Math.round(totalAttRow?.avgAcc || 0),
+      levelStats,
+      difficultyStats: diffRows.map((d) => ({
+        aiDifficulty: d.ai_difficulty,
+        attempts: d.att,
+        wins: d.wins,
+        draws: d.draws,
+        losses: d.losses,
+        winRatePct: d.att > 0 ? Math.round(((d.wins + d.draws) / d.att) * 100) : 0,
+        avgAccuracy: Math.round(d.avgAcc || 0),
+      })),
+      playerStats,
+    },
+  };
+}
+
+export { ENDGAME_WORLD_ID };
+
+export function setEndgameWorldUserAccessOverride(
+  userId: string,
+  mode: 'grant' | 'revoke' | 'clear'
+): void {
+  if (mode === 'clear') {
+    runSql('DELETE FROM adventure_world_access_overrides WHERE user_id = ? AND world_id = ?', [
+      userId,
+      ENDGAME_WORLD_ID,
+    ]);
+    return;
+  }
+  const now = new Date().toISOString();
+  runSql(
+    `INSERT INTO adventure_world_access_overrides (user_id, world_id, access_mode, updated_at)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(user_id, world_id) DO UPDATE SET
+       access_mode = excluded.access_mode,
+       updated_at = excluded.updated_at`,
+    [userId, ENDGAME_WORLD_ID, mode, now]
+  );
+}
+
+export function resetUserEndgameWorldProgress(
+  userId: string,
+  levelId?: string,
+  loadUserState?: (id: string) => AcademyUser | null,
+  saveUserStateToDb?: (id: string, state: AcademyUser, role: 'learner' | 'admin') => AcademyUser
+): void {
+  if (levelId) {
+    runSql('DELETE FROM adventure_progress WHERE user_id = ? AND world_id = ? AND level_id = ?', [
+      userId,
+      ENDGAME_WORLD_ID,
+      levelId,
+    ]);
+    runSql('DELETE FROM adventure_active_games WHERE user_id = ? AND world_id = ? AND level_id = ?', [
+      userId,
+      ENDGAME_WORLD_ID,
+      levelId,
+    ]);
+    runSql('DELETE FROM adventure_attempt_logs WHERE user_id = ? AND world_id = ? AND level_id = ?', [
+      userId,
+      ENDGAME_WORLD_ID,
+      levelId,
+    ]);
+  } else {
+    runSql('DELETE FROM adventure_progress WHERE user_id = ? AND world_id = ?', [userId, ENDGAME_WORLD_ID]);
+    runSql('DELETE FROM adventure_active_games WHERE user_id = ? AND world_id = ?', [userId, ENDGAME_WORLD_ID]);
+    runSql('DELETE FROM adventure_attempt_logs WHERE user_id = ? AND world_id = ?', [userId, ENDGAME_WORLD_ID]);
+    revokeItemFromUser(userId, ENDGAME_TITLE_ITEM.id);
+    if (loadUserState && saveUserStateToDb) {
+      const user = loadUserState(userId);
+      if (user) {
+        user.achievements = (user.achievements || []).map((a) =>
+          a.id.startsWith('eg_') ? { ...a, unlocked: false, unlockedAt: undefined } : a
+        );
+        saveUserStateToDb(userId, user, user.role);
+      }
+    }
+  }
 }

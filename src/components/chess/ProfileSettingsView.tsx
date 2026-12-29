@@ -269,18 +269,26 @@ export const ProfileSettingsView: React.FC<ProfileSettingsViewProps> = ({
               </div>
               <span
                 className={`font-mono text-xs font-semibold uppercase ${
-                  user.subscription === 'premium' ? 'text-[#22C55E]' : 'text-slate-500 dark:text-[#AAB7C9]'
+                  user.role === 'admin' || user.subscription === 'premium'
+                    ? 'text-[#22C55E]'
+                    : 'text-slate-500 dark:text-[#AAB7C9]'
                 }`}
               >
-                {user.subscription === 'premium' ? `PRO · ${user.subscriptionPlan || 'active'}` : 'FREE'}
+                {user.role === 'admin'
+                  ? 'ADMIN · ALL ACCESS'
+                  : user.subscription === 'premium'
+                    ? `PRO · ${user.subscriptionPlan || 'active'}`
+                    : 'FREE'}
               </span>
             </div>
             <p className="mt-1 text-xs text-slate-500 dark:text-[#AAB7C9]">
-              {user.subscription === 'premium'
-                ? `All Gambit Pro openings, boards, and deep engine analysis are unlocked${
-                    user.subscriptionEndsAt ? ` through ${new Date(user.subscriptionEndsAt).toLocaleDateString()}.` : '.'
-                  }`
-                : 'Essential beginner lessons stay free. Upgrade to unlock all 15 Pro openings, board themes, and deep analysis.'}
+              {user.role === 'admin'
+                ? 'Administrator access is active: all adventure worlds, Gambit Pro openings, premium tools, boards, and deep analysis are unlocked.'
+                : user.subscription === 'premium'
+                  ? `All Gambit Pro openings, boards, and deep engine analysis are unlocked${
+                      user.subscriptionEndsAt ? ` through ${new Date(user.subscriptionEndsAt).toLocaleDateString()}.` : '.'
+                    }`
+                  : 'Essential beginner lessons stay free. Upgrade to unlock all 15 Pro openings, board themes, and deep analysis.'}
             </p>
             <div className="mt-3 grid grid-cols-3 gap-2">
               <button

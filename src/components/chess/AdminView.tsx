@@ -57,6 +57,7 @@ import {
   Flag,
   LifeBuoy,
   LockKeyhole,
+  Swords,
   Wrench,
 } from 'lucide-react';
 import { academyApi, setAcademyToken } from '../../lib/api.ts';
@@ -92,6 +93,7 @@ import { AdminLearningEngagementTab } from './admin/AdminLearningEngagementTab.t
 import { AdminPhase2Tab } from './admin/AdminPhase2Tab.tsx';
 import { AdminPhase3Tab } from './admin/AdminPhase3Tab.tsx';
 import { AdminPhase4Tab } from './admin/AdminPhase4Tab.tsx';
+import { AdminEndgameWorldTab } from './admin/AdminEndgameWorldTab.tsx';
 import { AdminAnalyticsDashboardTab } from './admin/AdminAnalyticsDashboardTab.tsx';
 import { OAuthButtons } from './OAuthButtons.tsx';
 import type {
@@ -145,6 +147,7 @@ type AdminTab =
   | 'learning_engagement'
   | 'coach_analyzer'
   | 'phase3_gamification'
+  | 'endgame_world'
   | 'tournaments'
   | 'ops_tools'
   | 'protection'
@@ -219,6 +222,7 @@ const NAV_GROUPS: NavGroup[] = [
       { id: 'learning_engagement', label: 'Learning & Engagement', desc: 'Daily puzzles, rewards, skills & paths', icon: Puzzle, perm: 'settings.manage' },
       { id: 'coach_analyzer', label: 'Coach & Analyzer', desc: 'AI Coach limits, Game Analyzer & Reports', icon: Bot, perm: 'settings.manage' },
       { id: 'phase3_gamification', label: 'Avatars & Adventure', desc: 'Customization, worlds & star progression', icon: Sparkles, perm: 'settings.manage' },
+      { id: 'endgame_world', label: 'Endgame World', desc: '10 endgame levels, FEN validator, star rules & stats', icon: Swords, perm: 'settings.manage' },
       { id: 'tournaments', label: 'Tournaments & Divisions', desc: 'Weekly events, divisions, prizes & anti-cheat', icon: Trophy, perm: 'settings.manage' },
       { id: 'ops_tools', label: 'Ops & Diagnostics', desc: 'Bulk grants, DB inspector & webhooks', icon: Wrench, perm: 'dashboard.view' },
       { id: 'platform', label: 'AI, Engine & Billing', desc: 'Coach, difficulty, plans & coupons', icon: Bot, perm: 'ai.manage' },
@@ -1117,6 +1121,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
           {tab === 'learning_engagement' && <AdminLearningEngagementTab />}
           {tab === 'coach_analyzer' && <AdminPhase2Tab />}
           {tab === 'phase3_gamification' && <AdminPhase3Tab />}
+          {tab === 'endgame_world' && <AdminEndgameWorldTab onNotify={notify} />}
           {tab === 'tournaments' && <AdminPhase4Tab onNotify={notify} />}
           {tab === 'ops_tools' && <AdminOpsToolsTab onNotify={notify} />}
           {(tab === 'security' || tab === 'backups' || tab === 'automations' || tab === 'settings') && (

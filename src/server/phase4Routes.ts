@@ -214,7 +214,7 @@ export function createPhase4Router(deps: Phase4RouterDeps): express.Router {
       });
 
       res.json({
-        enabled: cfg.tournamentsEnabled,
+        enabled: cfg.tournamentsEnabled || opt?.role === 'admin',
         userDivision: userDivInfo,
         tournaments,
       });
