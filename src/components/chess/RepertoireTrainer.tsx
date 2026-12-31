@@ -1,7 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import { Chess } from 'chess.js';
-import { BookOpen, CheckCircle2, Lightbulb, Play, Star, XCircle } from 'lucide-react';
+import { BookOpen, CheckCircle2, Lightbulb, Palette, Play, Star, XCircle } from 'lucide-react';
 import { ChessBoard } from './ChessBoard.tsx';
+import { useAppearance } from '../../context/AppearanceContext.tsx';
 import { playChessSound } from '../../chess/ranks.ts';
 import { buildMoveArrow } from '../../chess/trainingHelpers.ts';
 import type { AcademyUser, Opening } from '../../chess/types.ts';
@@ -26,6 +27,7 @@ export const RepertoireTrainer: React.FC<RepertoireTrainerProps> = ({
   openings,
   onUpdateUser,
 }) => {
+  const { appearanceMode, activeBoardTheme, openThemeModal } = useAppearance();
   const savedIds = user.repertoireIds || [];
   const [sparring, setSparring] = useState(false);
   const [drillIdx, setDrillIdx] = useState(0);
@@ -124,8 +126,8 @@ export const RepertoireTrainer: React.FC<RepertoireTrainerProps> = ({
 
   if (sparring && active) {
     return (
-      <div className="grid gap-4 lg:grid-cols-12 lg:items-start">
-        <div className="mx-auto w-full trainer-stage-width lg:col-span-6 lg:mx-0">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 lg:items-start">
+        <div className="mx-auto w-full min-w-0 trainer-stage-width lg:col-span-6 lg:mx-0">
           <ChessBoard
             fen={active.fen}
             orientation={orientation}
@@ -133,9 +135,10 @@ export const RepertoireTrainer: React.FC<RepertoireTrainerProps> = ({
             onMove={handleMove}
             preferences={user.preferences}
             recommendedArrows={hintArrows}
+            showThemeShortcut={false}
           />
         </div>
-        <div className="mx-auto w-full trainer-stage-width space-y-3 lg:col-span-6 lg:max-w-none">
+        <div className="mx-auto w-full min-w-0 trainer-stage-width space-y-3 lg:col-span-6 lg:max-w-none">
           <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-3 dark:border-slate-700/60 dark:bg-[#202D42]">
             <div className="flex items-center justify-between text-xs">
               <span className="font-semibold text-amber-700 dark:text-[#E5B85C]">
@@ -194,6 +197,29 @@ export const RepertoireTrainer: React.FC<RepertoireTrainerProps> = ({
                 <span>{feedback.text}</span>
               </div>
             )}
+          </div>
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 dark:border-slate-700/60 dark:bg-[#202D42]">
+            <div className="flex min-w-0 items-center gap-2 text-xs text-slate-600 dark:text-[#AAB7C9]">
+              <Palette className="h-4 w-4 shrink-0 text-[#E5B85C]" />
+              <span className="truncate">
+                Board Theme:{' '}
+                <strong className="text-slate-900 dark:text-[#F8FAFC]">
+                  {appearanceMode === 'cartoon' ? `Cartoon · ${activeBoardTheme.name}` : `Classic · ${activeBoardTheme.name}`}
+                </strong>
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={openThemeModal}
+              aria-label="Change chessboard theme"
+              className={`inline-flex min-h-[38px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-3 py-1.5 text-xs font-semibold transition touch-manipulation ${
+                appearanceMode === 'cartoon'
+                  ? 'border-pink-300 bg-pink-500/12 text-pink-700 hover:bg-pink-500/20 dark:border-pink-400/45 dark:bg-pink-400/15 dark:text-pink-200'
+                  : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-[#E5B85C] dark:border-slate-600 dark:bg-[#182235] dark:text-[#F8FAFC]'
+              }`}
+            >
+              Change Theme
+            </button>
           </div>
         </div>
       </div>

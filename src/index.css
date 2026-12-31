@@ -73,21 +73,27 @@
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
-/* Opening Tutorial mobile-first viewport sizing (100dvh + safe min board size) */
+/* Opening Tutorial mobile-first responsive centering & sizing */
 .opening-stage-width {
   width: 100%;
-  max-width: min(100%, clamp(260px, calc(100dvh - 300px), 460px));
+  min-width: 0;
+  max-width: min(100%, 440px);
+  margin-left: auto;
+  margin-right: auto;
 }
 .opening-quiz-width {
   width: 100%;
-  max-width: min(100%, clamp(260px, calc(100dvh - 290px), 460px));
+  min-width: 0;
+  max-width: min(100%, 440px);
+  margin-left: auto;
+  margin-right: auto;
 }
 @media (min-width: 768px) {
   .opening-stage-width {
-    max-width: min(100%, clamp(340px, calc(100dvh - 300px), 520px));
+    max-width: min(100%, clamp(360px, calc(100dvh - 280px), 520px));
   }
   .opening-quiz-width {
-    max-width: min(100%, clamp(340px, calc(100dvh - 290px), 520px));
+    max-width: min(100%, clamp(360px, calc(100dvh - 280px), 520px));
   }
 }
 @media (min-width: 1024px) {
@@ -100,11 +106,14 @@
 /* Trainer & Play Arena mobile-first compact board sizing */
 .trainer-stage-width {
   width: 100%;
-  max-width: min(100%, clamp(260px, calc(100dvh - 270px), 460px));
+  min-width: 0;
+  max-width: min(100%, 440px);
+  margin-left: auto;
+  margin-right: auto;
 }
 @media (min-width: 768px) {
   .trainer-stage-width {
-    max-width: min(100%, clamp(340px, calc(100dvh - 270px), 520px));
+    max-width: min(100%, clamp(360px, calc(100dvh - 260px), 520px));
   }
 }
 @media (min-width: 1024px) {

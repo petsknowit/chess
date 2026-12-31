@@ -13,6 +13,7 @@ import {
   Layers,
   Lightbulb,
   Lock,
+  Palette,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
@@ -34,6 +35,7 @@ import { OpeningMatchmakerPanel } from './OpeningMatchmakerPanel.tsx';
 import { RepertoireAuditPanel } from './RepertoireAuditPanel.tsx';
 import { StrategyFlashcardsPanel } from './StrategyFlashcardsPanel.tsx';
 import { RepertoireExportPanel } from './RepertoireExportPanel.tsx';
+import { useAppearance } from '../../context/AppearanceContext.tsx';
 import { useFeatureUnlocks } from '../../context/FeatureUnlockContext.tsx';
 import { academyApi } from '../../lib/api.ts';
 import { getTodayDailyChallenge } from '../../chess/openings.ts';
@@ -95,6 +97,7 @@ export const TrainerView: React.FC<TrainerViewProps> = ({
   const todayIso = new Date().toISOString().slice(0, 10);
   const dailyDone = user.dailyChallengeDoneDate === todayIso;
 
+  const { appearanceMode, activeBoardTheme, openThemeModal } = useAppearance();
   const [tab, setTab] = useState<TrainerTab>('daily');
   const [guidedOpen, setGuidedOpen] = useState(false);
   const [showHint, setShowHint] = useState(false);
@@ -519,7 +522,7 @@ export const TrainerView: React.FC<TrainerViewProps> = ({
           <RepertoireExportPanel user={user} openings={openings} />
         </FeatureLockGate>
       ) : isBoardTab ? (
-        <div className="grid gap-4 lg:grid-cols-12 lg:items-start">
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 lg:items-start">
           {/* Mobile-First Board + EvalBar */}
           <div className="mx-auto flex w-full min-w-0 trainer-stage-width gap-2 lg:col-span-6 lg:mx-0">
             <EvalBar evalCp={liveEvalCp} orientation={orientation} variant="vertical" className="hidden sm:flex" />
@@ -547,12 +550,13 @@ export const TrainerView: React.FC<TrainerViewProps> = ({
                 preferences={user.preferences}
                 showThreats={showThreats}
                 recommendedArrows={activeArrows}
+                showThemeShortcut={false}
               />
             </div>
           </div>
 
           {/* Compact Instruction Panel directly beneath board on mobile */}
-          <div className="mx-auto w-full trainer-stage-width space-y-3 lg:col-span-6 lg:max-w-none">
+          <div className="mx-auto w-full min-w-0 trainer-stage-width space-y-3 lg:col-span-6 lg:max-w-none">
             <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 space-y-3 dark:border-slate-700/60 dark:bg-[#202D42]">
               {tab === 'daily' ? (
                 <>
@@ -753,6 +757,30 @@ export const TrainerView: React.FC<TrainerViewProps> = ({
                   {user.trainerStats?.endgameSolved || 0}
                 </p>
               </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 dark:border-slate-700/60 dark:bg-[#202D42]">
+              <div className="flex min-w-0 items-center gap-2 text-xs text-slate-600 dark:text-[#AAB7C9]">
+                <Palette className="h-4 w-4 shrink-0 text-[#E5B85C]" />
+                <span className="truncate">
+                  Board Theme:{' '}
+                  <strong className="text-slate-900 dark:text-[#F8FAFC]">
+                    {appearanceMode === 'cartoon' ? `Cartoon · ${activeBoardTheme.name}` : `Classic · ${activeBoardTheme.name}`}
+                  </strong>
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={openThemeModal}
+                aria-label="Change chessboard theme"
+                className={`inline-flex min-h-[38px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-3 py-1.5 text-xs font-semibold transition touch-manipulation ${
+                  appearanceMode === 'cartoon'
+                    ? 'border-pink-300 bg-pink-500/12 text-pink-700 hover:bg-pink-500/20 dark:border-pink-400/45 dark:bg-pink-400/15 dark:text-pink-200'
+                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-[#E5B85C] dark:border-slate-600 dark:bg-[#182235] dark:text-[#F8FAFC]'
+                }`}
+              >
+                Change Theme
+              </button>
             </div>
           </div>
         </div>

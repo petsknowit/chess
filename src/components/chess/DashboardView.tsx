@@ -139,10 +139,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ user, openings, on
   };
 
   return (
-    <div className="space-y-6">
+    <div className="flex flex-col gap-6">
       {/* Beginner Academy Quick Banner */}
       <section
-        className={`flex flex-col items-start justify-between gap-3 p-4 sm:flex-row sm:items-center ${
+        className={`order-2 md:order-1 flex flex-col items-start justify-between gap-3 p-4 sm:flex-row sm:items-center ${
           isCartoon
             ? 'rounded-3xl border-2 border-amber-300/70 bg-gradient-to-r from-amber-50 via-pink-50 to-sky-50 shadow-sm dark:border-amber-400/40 dark:from-[#261E45] dark:via-[#2B1D42] dark:to-[#18294A]'
             : 'rounded-2xl border border-[#E5B85C]/35 bg-[#E5B85C]/8 dark:bg-[#182235]'
@@ -188,7 +188,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ user, openings, on
       </section>
 
       {/* Phase 1 Daily Hub Quick Strip */}
-      <section className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+      <section className="order-3 md:order-2 grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
         {[
           { label: 'Daily Puzzles', sub: '3 fresh free puzzles daily', icon: Puzzle, tone: 'from-pink-500 to-rose-500' },
           { label: 'Skill Profile', sub: '10 categories scored 0–100', icon: TrendingUp, tone: 'from-sky-500 to-indigo-500' },
@@ -217,7 +217,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ user, openings, on
       </section>
 
       {/* Phase 2 Coaching & Analysis Quick Strip */}
-      <section className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+      <section className="order-4 md:order-3 grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
         {[
           { sub: 'coach' as const, label: 'AI Chess Coach', subLabel: 'Ask live FEN & plan questions', icon: Bot },
           { sub: 'analyzer' as const, label: 'Game Analyzer', subLabel: 'Move-by-move accuracy & blunders', icon: Activity },
@@ -246,7 +246,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ user, openings, on
       </section>
 
       {/* Phase 3 & 4: Adventure, Vault & Tournaments Quick Strip */}
-      <section className="grid gap-2.5 sm:grid-cols-3">
+      <section className="order-5 md:order-4 grid gap-2.5 sm:grid-cols-3">
         <button
           type="button"
           onClick={() => onNavigate('adventure')}
@@ -316,7 +316,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ user, openings, on
 
       {/* Main Hero Banner */}
       <section
-        className={`relative overflow-hidden p-4 sm:p-6 ${
+        className={`order-1 md:order-5 relative overflow-hidden p-4 sm:p-6 ${
           isCartoon
             ? 'rounded-3xl border-2 border-violet-200/80 bg-white shadow-[0_14px_38px_-14px_rgba(124,58,237,0.22)] dark:border-violet-500/35 dark:bg-[#1E1B42]'
             : 'rounded-2xl border border-slate-200 bg-white shadow-xs dark:border-slate-700/60 dark:bg-[#182235]'
@@ -449,7 +449,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ user, openings, on
       </section>
 
       {/* Key Metrics */}
-      <section className="grid grid-cols-2 gap-2.5 sm:gap-4 lg:grid-cols-4">
+      <section className="order-6 grid grid-cols-2 gap-2.5 sm:gap-4 lg:grid-cols-4">
         <div
           className={`p-3 sm:p-4 ${
             isCartoon
@@ -532,7 +532,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ user, openings, on
       </section>
 
       {/* Main Split Grid — Mobile-First Responsive Layout */}
-      <div className="grid grid-cols-1 gap-5 sm:gap-6 lg:grid-cols-3">
+      <div className="order-7 grid grid-cols-1 gap-5 sm:gap-6 lg:grid-cols-3">
         {/* 1. Daily Challenge: Priority Action on Mobile, Top-Right on Desktop */}
         <section
           className={`order-1 lg:order-2 lg:col-span-1 p-4 sm:p-5 flex flex-col justify-between ${

@@ -1002,8 +1002,8 @@ export const PlaySimView: React.FC<PlaySimViewProps> = ({
       )}
 
       {mode === 'replay' ? (
-        <div className="grid gap-6 lg:grid-cols-12">
-          <div className="space-y-3 lg:col-span-6">
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+          <div className="mx-auto w-full min-w-0 trainer-stage-width space-y-3 lg:col-span-6 lg:max-w-none">
             {activeReplayGame ? (
               <>
                 <ChessBoard
@@ -1233,7 +1233,7 @@ export const PlaySimView: React.FC<PlaySimViewProps> = ({
           </div>
         </div>
       ) : (
-        <div className="grid gap-6 lg:grid-cols-12">
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
           <div className="mx-auto flex w-full min-w-0 trainer-stage-width gap-2 lg:col-span-6 lg:mx-0">
             <EvalBar evalCp={evalCp} orientation={flipped ? 'b' : 'w'} variant="vertical" className="hidden sm:flex" />
 
@@ -1354,7 +1354,7 @@ export const PlaySimView: React.FC<PlaySimViewProps> = ({
             </div>
           </div>
 
-          <div className="space-y-4 lg:col-span-6">
+          <div className="w-full min-w-0 space-y-4 lg:col-span-6">
             {activeOpeningCtx && (
               <div className="rounded-xl border border-[#22C55E]/40 bg-[#22C55E]/10 px-4 py-2.5 text-xs">
                 <span className="font-bold text-[#22C55E]">Continued from Opening:</span>{' '}

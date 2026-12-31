@@ -280,8 +280,8 @@ export const PuzzleRushPanel: React.FC<PuzzleRushPanelProps> = ({
   }
 
   return (
-    <div className="grid gap-4 lg:grid-cols-12 lg:items-start">
-      <div className="mx-auto w-full trainer-stage-width lg:col-span-6 lg:mx-0">
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 lg:items-start">
+      <div className="mx-auto w-full min-w-0 trainer-stage-width lg:col-span-6 lg:mx-0">
         {active && (
           <ChessBoard
             fen={active.fen}
@@ -294,7 +294,7 @@ export const PuzzleRushPanel: React.FC<PuzzleRushPanelProps> = ({
         )}
       </div>
 
-      <div className="mx-auto w-full trainer-stage-width space-y-3 lg:col-span-6 lg:max-w-none">
+      <div className="mx-auto w-full min-w-0 trainer-stage-width space-y-3 lg:col-span-6 lg:max-w-none">
         <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-3 dark:border-slate-700/60 dark:bg-[#202D42]">
           <div className="flex items-center justify-between gap-2 text-xs">
             <div className="flex items-center gap-3">

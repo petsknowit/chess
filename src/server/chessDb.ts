@@ -64,6 +64,7 @@ export const DEFAULT_OPENING_PROGRESSION: Record<string, { requiredPoints: numbe
   sicilian_defense: { requiredPoints: 650, premium: true, availableToAll: false, allowPreview: true, prerequisiteOpeningId: null, promoTag: 'Best Seller', coursePriceCents: 2499 },
   french_defense: { requiredPoints: 800, premium: true, availableToAll: false, allowPreview: true, prerequisiteOpeningId: 'scandinavian_defense', promoTag: null, coursePriceCents: 1799 },
   caro_kann: { requiredPoints: 950, premium: true, availableToAll: false, allowPreview: true, prerequisiteOpeningId: null, promoTag: 'GM Pick', coursePriceCents: 1999 },
+  stafford_gambit: { requiredPoints: 0, premium: false, availableToAll: true, allowPreview: true, prerequisiteOpeningId: null, promoTag: 'Fan Favorite', coursePriceCents: 0 },
 };
 
 export const ALL_PERMISSIONS = [

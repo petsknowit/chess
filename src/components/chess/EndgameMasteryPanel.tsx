@@ -124,8 +124,8 @@ export const EndgameMasteryPanel: React.FC<EndgameMasteryPanelProps> = ({ user, 
   };
 
   return (
-    <div className="grid gap-4 lg:grid-cols-12 lg:items-start">
-      <div className="mx-auto w-full trainer-stage-width lg:col-span-6 lg:mx-0">
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 lg:items-start">
+      <div className="mx-auto w-full min-w-0 trainer-stage-width lg:col-span-6 lg:mx-0">
         <ChessBoard
           fen={boardFen || drill.fen}
           orientation={drill.playerColor}
@@ -135,7 +135,7 @@ export const EndgameMasteryPanel: React.FC<EndgameMasteryPanelProps> = ({ user, 
         />
       </div>
 
-      <div className="mx-auto w-full trainer-stage-width space-y-3 lg:col-span-6 lg:max-w-none">
+      <div className="mx-auto w-full min-w-0 trainer-stage-width space-y-3 lg:col-span-6 lg:max-w-none">
         <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 space-y-3 dark:border-slate-700/60 dark:bg-[#202D42]">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="inline-flex items-center gap-1.5 font-semibold text-amber-700 dark:text-[#E5B85C]">

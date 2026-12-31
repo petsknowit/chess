@@ -250,8 +250,8 @@ export const GuidedSessionPanel: React.FC<GuidedSessionPanelProps> = ({
       </div>
 
       {active && (
-        <div className="grid gap-4 lg:grid-cols-12 lg:items-start">
-          <div className="mx-auto w-full trainer-stage-width lg:col-span-6 lg:mx-0">
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 lg:items-start">
+          <div className="mx-auto w-full min-w-0 trainer-stage-width lg:col-span-6 lg:mx-0">
             <ChessBoard
               fen={active.fen}
               orientation={orientation}
@@ -261,7 +261,7 @@ export const GuidedSessionPanel: React.FC<GuidedSessionPanelProps> = ({
               recommendedArrows={hintArrows}
             />
           </div>
-          <div className="mx-auto w-full trainer-stage-width space-y-3 lg:col-span-6 lg:max-w-none">
+          <div className="mx-auto w-full min-w-0 trainer-stage-width space-y-3 lg:col-span-6 lg:max-w-none">
             <p className="text-sm font-bold text-slate-900 dark:text-[#F8FAFC]">{active.title}</p>
             <p className="text-xs text-slate-600 dark:text-[#AAB7C9]">
               {orientation === 'w' ? 'White' : 'Black'} to move. Solve to advance to the next stage.

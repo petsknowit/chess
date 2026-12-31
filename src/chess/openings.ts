@@ -732,6 +732,15 @@ export const DAILY_CHALLENGES = [
     hint: 'Develop your c8 bishop while attacking White’s knight on e4.',
     explanation: '4...Bf5 develops actively with tempo before shutting the pawn chain with ...e6.',
   },
+  {
+    id: 'dc_6',
+    title: 'The Stafford Queen Trap!',
+    openingName: 'Stafford Gambit',
+    fen: 'r1bqk2r/ppp2ppp/2p2n2/2b3B1/4P3/3P4/PPP2PPP/RN1QKB1R b KQkq - 2 6',
+    expectedSan: 'Nxe4',
+    hint: 'Ignore the pin on your queen and strike the f2 square through e4!',
+    explanation: '6...Nxe4!! sacrifices the queen to deliver forced checkmate: 7.Bxd8 Bxf2+ 8.Ke2 Bg4#!',
+  },
 ];
 
 export function getTodayDailyChallenge() {

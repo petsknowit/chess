@@ -16,8 +16,10 @@ import {
   History,
   Lightbulb,
   Lock,
+  Palette,
   RotateCcw,
   Search,
+  SkipBack,
   Sparkles,
   Trophy,
   Unlock,
@@ -31,6 +33,7 @@ import { CoachPanel } from './CoachPanel.tsx';
 import { MiniChessPreview } from './MiniChessPreview.tsx';
 import { TutorialsSection } from './TutorialsSection.tsx';
 import { OpeningBreakdownView } from './OpeningBreakdownView.tsx';
+import { OpeningTopMovePanel, type OpeningHintDetails } from './OpeningTopMovePanel.tsx';
 import { academyApi } from '../../lib/api.ts';
 import { computeStyleMatch, getOpeningBreakdown } from '../../chess/openingBreakdowns.ts';
 import { computeMasteryScore, playChessSound } from '../../chess/ranks.ts';
@@ -40,6 +43,7 @@ import {
   recordGuestReplay,
   selectGuestOpening,
 } from '../../chess/guestState.ts';
+import { useAppearance } from '../../context/AppearanceContext.tsx';
 import { useFeatureUnlocks } from '../../context/FeatureUnlockContext.tsx';
 import { useChessShortcuts } from '../../hooks/useChessShortcuts.ts';
 import { isSpeechSupported, speakText, stopSpeech } from '../../lib/voiceCoach.ts';
@@ -184,9 +188,19 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
   }, []);
 
   // Lesson & Memory board state
+  const { appearanceMode, activeBoardTheme, openThemeModal } = useAppearance();
   const [stepIdx, setStepIdx] = useState(0);
   const [flipped, setFlipped] = useState(false);
-  const [showHint, setShowHint] = useState(false);
+  const [hintLevel, setHintLevel] = useState<0 | 1 | 2>(0);
+  const [showExplanation, setShowExplanation] = useState(false);
+  const showHint = hintLevel > 0;
+  const setShowHint = (updater: boolean | ((prev: boolean) => boolean)) => {
+    setHintLevel((prev) => {
+      const nextBool = typeof updater === 'function' ? updater(prev > 0) : updater;
+      if (!nextBool) return 0;
+      return prev === 0 ? 1 : prev === 1 ? 2 : 0;
+    });
+  };
   const [feedback, setFeedback] = useState<{ kind: 'success' | 'error' | 'info'; text: string } | null>(null);
   const [correctMoves, setCorrectMoves] = useState(0);
   const [wrongMoves, setWrongMoves] = useState(0);
@@ -251,7 +265,8 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
     setSelectedVarId(selectedOpening.variations[0]?.id || null);
     setFlipped(selectedOpening.side === 'Black');
     setStepIdx(0);
-    setShowHint(false);
+    setHintLevel(0);
+    setShowExplanation(false);
     setFeedback(null);
     setCorrectMoves(0);
     setWrongMoves(0);
@@ -268,7 +283,8 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
     lastStepActionRef.current = 'init';
     setOpponentThinking(false);
     setStepIdx(0);
-    setShowHint(false);
+    setHintLevel(0);
+    setShowExplanation(false);
     setFeedback(null);
     setCorrectMoves(0);
     setWrongMoves(0);
@@ -353,7 +369,7 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
       lastStepActionRef.current = 'forward';
       const newStep = stepIdx + 1;
       setStepIdx(newStep);
-      setShowHint(false);
+      setHintLevel(0);
       setOpponentThinking(false);
       setFeedback({
         kind: 'info',
@@ -636,7 +652,7 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
       const newCorrect = correctMoves + 1;
       setCorrectMoves(newCorrect);
       setStepIdx(newStep);
-      setShowHint(false);
+      setHintLevel(0);
       setFeedback({
         kind: 'success',
         text: lessonTab === 'memory' ? `Accurate! ${moved.san} matches theory.` : `${moved.san}! ${nextExpectedMove.whyThisMove}`,
@@ -718,25 +734,74 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
     return false;
   };
 
-  // Recommended arrows for Learn mode (never revealed in Memory mode unless hint is clicked)
+  // Compute progressive hint details (Level 1 = piece & area clue without exact SAN, Level 2 = full arrow & SAN reveal)
+  const hintDetails: OpeningHintDetails | null = useMemo(() => {
+    if (!nextExpectedMove) return null;
+    try {
+      const c = new Chess(currentFen);
+      const verboseMove = c.moves({ verbose: true }).find((mv) => mv.san === nextExpectedMove.san);
+      const pieceNames: Record<string, string> = {
+        p: 'pawn',
+        n: 'knight',
+        b: 'bishop',
+        r: 'rook',
+        q: 'queen',
+        k: 'king',
+      };
+      const pieceLabel = verboseMove ? pieceNames[verboseMove.piece] || 'piece' : 'piece';
+      const isCastle = nextExpectedMove.san.startsWith('O-O');
+      const focusLabel = isCastle
+        ? 'king safety (castling)'
+        : verboseMove
+          ? `${pieceLabel} on ${verboseMove.from}`
+          : 'center development';
+      const areaHint =
+        nextExpectedMove.squaresControlled.length > 0
+          ? `Key squares: ${nextExpectedMove.squaresControlled.slice(0, 3).join(', ')}. `
+          : '';
+      const rawClue = nextExpectedMove.challengeHint || nextExpectedMove.strategicObjective || nextExpectedMove.beginnerTip;
+      // Strip direct move notation if challengeHint contains the exact SAN for Level 1 safety
+      const safeClue = rawClue.includes(nextExpectedMove.san)
+        ? nextExpectedMove.strategicObjective || 'Look for the strongest developing move targeting central control.'
+        : rawClue;
+      return {
+        focusLabel,
+        sourceSquare: verboseMove?.from,
+        targetSquare: verboseMove?.to,
+        level1Text: isCastle
+          ? 'Tuck your king to safety and connect your rook with castling.'
+          : `${areaHint}${safeClue}`,
+        level2Text: `${nextExpectedMove.whyThisMove}${nextExpectedMove.strategicObjective ? ` (${nextExpectedMove.strategicObjective})` : ''}`,
+      };
+    } catch {
+      return {
+        focusLabel: 'key squares',
+        level1Text: nextExpectedMove.strategicObjective || 'Develop toward the center and protect your king.',
+        level2Text: nextExpectedMove.whyThisMove,
+      };
+    }
+  }, [currentFen, nextExpectedMove]);
+
+  // Recommended arrows for Learn mode (Level 2 hint always shows arrow; Level 1 highlights only source square without spoiling)
   const arrowsToShow: BoardArrow[] = useMemo(() => {
+    if (hintLevel === 2 && hintDetails?.sourceSquare && hintDetails?.targetSquare) {
+      return [{ from: hintDetails.sourceSquare, to: hintDetails.targetSquare, color: '#38BDF8' }];
+    }
     if (lessonTab === 'memory') {
-      if (showHint && nextExpectedMove) {
-        const c = new Chess(currentFen);
-        const m = c.moves({ verbose: true }).find((mv) => mv.san === nextExpectedMove.san);
-        if (m) return [{ from: m.from, to: m.to, color: '#38BDF8' }];
-      }
       return [];
     }
-    if (showHint && nextExpectedMove) {
-      const c = new Chess(currentFen);
-      const m = c.moves({ verbose: true }).find((mv) => mv.san === nextExpectedMove.san);
-      if (m) return [{ from: m.from, to: m.to, color: '#38BDF8' }];
-    }
     return activeAnnotation?.arrows || [];
-  }, [lessonTab, showHint, nextExpectedMove, activeAnnotation, currentFen]);
+  }, [lessonTab, hintLevel, hintDetails, activeAnnotation]);
 
-  const highlightSquares = lessonTab === 'learn' ? activeAnnotation?.highlightSquares || [] : [];
+  const highlightSquares = useMemo(() => {
+    if (hintLevel === 1 && hintDetails?.sourceSquare) {
+      return [hintDetails.sourceSquare];
+    }
+    if (hintLevel === 2 && hintDetails?.sourceSquare && hintDetails?.targetSquare) {
+      return [hintDetails.sourceSquare, hintDetails.targetSquare];
+    }
+    return lessonTab === 'learn' ? activeAnnotation?.highlightSquares || [] : [];
+  }, [hintLevel, hintDetails, lessonTab, activeAnnotation]);
 
   const handleQuizBoardMove = (from: string, to: string, promotion?: string): boolean => {
     if (!selectedOpening || quizSubmitted) return false;
@@ -831,7 +896,7 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
       if (stepIdx > 0) {
         lastStepActionRef.current = 'back';
         setStepIdx((s) => Math.max(0, s - 1));
-        setShowHint(false);
+        setHintLevel(0);
         setFeedback(null);
       }
     },
@@ -839,12 +904,12 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
       if (selectedVariation && lessonTab !== 'memory' && stepIdx < selectedVariation.moves.length) {
         lastStepActionRef.current = 'manual';
         setStepIdx((s) => Math.min(selectedVariation.moves.length, s + 1));
-        setShowHint(false);
+        setHintLevel(0);
         setFeedback(null);
       }
     },
     onFlip: () => setFlipped((f) => !f),
-    onHint: () => setShowHint((h) => !h),
+    onHint: () => setHintLevel((h) => (h === 0 ? 1 : h === 1 ? 2 : 0)),
   });
 
   const handleToggleVoice = () => {
@@ -1685,7 +1750,7 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
     if (stepIdx === 0) return;
     lastStepActionRef.current = 'back';
     setOpponentThinking(false);
-    setShowHint(false);
+    setHintLevel(0);
     setFeedback(null);
     setMemoryComplete(false);
     setStepIdx((i) => Math.max(0, i - 1));
@@ -1709,7 +1774,7 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
     lastStepActionRef.current = 'manual';
     const nextStep = Math.min(totalSteps, stepIdx + 1);
     setStepIdx(nextStep);
-    setShowHint(false);
+    setHintLevel(0);
     setFeedback({
       kind: 'info',
       text: `${movedSan} — ${nextExpectedMove.whyThisMove}`,
@@ -1720,6 +1785,26 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
     }
   };
 
+  const handleSelectStep = (targetStepIdx: number) => {
+    if (!selectedVariation) return;
+    const clamped = Math.max(0, Math.min(totalSteps, targetStepIdx));
+    lastStepActionRef.current = clamped === 0 ? 'back' : 'manual';
+    setOpponentThinking(false);
+    setHintLevel(0);
+    setFeedback(null);
+    setMemoryComplete(false);
+    setStepIdx(clamped);
+  };
+
+  const handleReturnToStart = () => {
+    lastStepActionRef.current = 'back';
+    setOpponentThinking(false);
+    setHintLevel(0);
+    setFeedback(null);
+    setMemoryComplete(false);
+    setStepIdx(0);
+  };
+
   const handleRestartTutorial = () => {
     lastStepActionRef.current = 'init';
     setOpponentThinking(false);
@@ -1728,7 +1813,7 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
     setWrongMoves(0);
     setFeedback(null);
     setMemoryComplete(false);
-    setShowHint(false);
+    setHintLevel(0);
     setChallengeStartMs(Date.now());
     if (selectedOpening && !isPreviewing) {
       if (isGuest) {
@@ -1740,16 +1825,17 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
     }
   };
 
-  const activeTurnLabel = currentTurnColor === 'w' ? 'White to move' : 'Black to move';
+  const handleRequestHint = () => {
+    if (!nextExpectedMove) return;
+    setHintLevel((prev) => (prev === 0 ? 1 : 2));
+  };
+
   const activeMoveNotation = activeAnnotation
     ? `${Math.ceil(stepIdx / 2)}.${stepIdx % 2 === 0 ? '..' : ''} ${activeAnnotation.san}`
     : null;
-  const mobileHintText =
-    nextExpectedMove?.challengeHint ||
-    (nextExpectedMove ? `Look at ${nextExpectedMove.san} (${nextExpectedMove.whyThisMove})` : '');
 
   return (
-    <div className="-mx-4 -mt-4 overflow-x-clip px-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-1.5 sm:mx-0 sm:mt-0 sm:px-0 sm:pt-0 sm:pb-0">
+    <div className="w-full min-w-0 overflow-x-clip pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-0">
       <div className="space-y-2 sm:space-y-3 lg:space-y-4">
         {isPreviewing && (
           <div className="flex items-center justify-between gap-2 rounded-xl border border-[#E5B85C]/50 bg-[#E5B85C]/10 px-2.5 py-1.5 text-[11px] sm:px-4 sm:py-2.5 sm:text-xs">
@@ -1855,7 +1941,7 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
           </div>
 
           {/* Row 2 (mobile): Mode Tabs + compact Variation selector inline */}
-          <div className="flex items-center gap-1.5 lg:gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 lg:gap-2">
             <div className="inline-flex shrink-0 rounded-lg border border-slate-200 bg-white p-0.5 sm:rounded-xl sm:p-1 dark:border-slate-700/60 dark:bg-[#182235]">
               {(
                 [
@@ -1894,7 +1980,7 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
                 aria-label="Select opening variation"
                 value={selectedVariation?.id || ''}
                 onChange={(e) => setSelectedVarId(e.target.value)}
-                className="h-[30px] min-w-0 flex-1 truncate rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-semibold text-slate-700 focus:border-[#E5B85C] focus:outline-none sm:h-[34px] sm:text-xs lg:hidden dark:border-slate-700/60 dark:bg-[#202D42] dark:text-[#F8FAFC]"
+                className="h-[30px] min-w-[140px] flex-1 truncate rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-semibold text-slate-700 focus:border-[#E5B85C] focus:outline-none sm:h-[34px] sm:text-xs lg:hidden dark:border-slate-700/60 dark:bg-[#202D42] dark:text-[#F8FAFC]"
               >
                 {selectedOpening.variations.map((v) => {
                   const done = user.mastery[selectedOpening.id]?.variationsCompleted.includes(v.id);
@@ -1942,8 +2028,8 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
 
         {/* QUIZ MODE */}
         {lessonTab === 'quiz' ? (
-          <div className="grid gap-3 sm:gap-5 lg:grid-cols-12 lg:gap-6 lg:items-start">
-            <div className="lg:col-span-6">
+          <div className="grid grid-cols-1 gap-3 sm:gap-5 lg:grid-cols-12 lg:gap-6 lg:items-start">
+            <div className="flex w-full min-w-0 justify-center lg:col-span-6 lg:block">
               <div className="opening-quiz-width mx-auto">
                 {currentQuiz?.fen ? (
                   <ChessBoard
@@ -1952,6 +2038,7 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
                     interactive={currentQuiz.type === 'move_piece' && !quizSubmitted}
                     onMove={handleQuizBoardMove}
                     preferences={user.preferences}
+                    showThemeShortcut={false}
                   />
                 ) : (
                   <div className="flex aspect-square flex-col items-center justify-center rounded-2xl border border-slate-200 bg-white p-6 text-center dark:border-slate-700/60 dark:bg-[#202D42]">
@@ -1967,7 +2054,7 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
               </div>
             </div>
 
-            <div className="lg:col-span-6">
+            <div className="w-full min-w-0 space-y-3 lg:col-span-6">
               <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 dark:border-slate-700/60 dark:bg-[#202D42]">
                 {quizFinished ? (
                   <div className="space-y-4 text-center">
@@ -2071,13 +2158,30 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
                   </div>
                 )}
               </div>
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={openThemeModal}
+                  aria-label="Change chessboard theme"
+                  className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+                    appearanceMode === 'cartoon'
+                      ? 'border-pink-300/80 bg-pink-500/10 text-pink-700 hover:bg-pink-500/20 dark:border-pink-400/40 dark:bg-pink-400/15 dark:text-pink-200'
+                      : 'border-slate-200 bg-white text-slate-600 hover:border-[#E5B85C] hover:text-slate-900 dark:border-slate-700/60 dark:bg-[#202D42] dark:text-[#AAB7C9]'
+                  }`}
+                >
+                  <Palette className="h-3.5 w-3.5" />
+                  <span>
+                    Board Theme · {appearanceMode === 'cartoon' ? `Cartoon (${activeBoardTheme.name})` : `Classic (${activeBoardTheme.name})`}
+                  </span>
+                </button>
+              </div>
             </div>
           </div>
         ) : (
           /* LEARN & MEMORY TRAINER WORKSPACE — Mobile-First Compact Viewport Layout */
-          <div className="grid gap-3 sm:gap-4 lg:grid-cols-12 lg:items-start lg:gap-6 xl:gap-8">
+          <div className="grid grid-cols-1 gap-3 sm:gap-4 lg:grid-cols-12 lg:items-start lg:gap-6 xl:gap-8">
             {/* Board + Compact Mobile Instruction Panel + Persistent Navigation Controls */}
-            <div className="flex flex-col gap-2 lg:col-span-6 lg:sticky lg:top-[4.5rem] lg:gap-3">
+            <div className="flex w-full min-w-0 flex-col items-center gap-1.5 sm:gap-2 lg:col-span-6 lg:items-stretch lg:sticky lg:top-[4.5rem] lg:gap-3">
               {isVariationLocked ? (
                 <div className="opening-stage-width mx-auto flex aspect-square flex-col items-center justify-center rounded-2xl border border-[#E5B85C]/50 bg-white p-6 text-center dark:bg-[#202D42]">
                   <Lock className="h-12 w-12 text-[#E5B85C]" />
@@ -2097,7 +2201,49 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
                 </div>
               ) : (
                 <>
-                  {/* 1. Centered Responsive Chessboard sized to fit 100dvh above the fold on mobile */}
+                  {/* 1. Prominent Move & Hint Panel Positioned Directly ABOVE the Chessboard */}
+                  <div className="opening-stage-width mx-auto">
+                    <OpeningTopMovePanel
+                      opening={selectedOpening}
+                      variation={selectedVariation}
+                      lessonTab={lessonTab === 'memory' ? 'memory' : 'learn'}
+                      stepIdx={stepIdx}
+                      totalSteps={totalSteps}
+                      currentTurnColor={currentTurnColor}
+                      opponentThinking={opponentThinking}
+                      boardStatus={boardStatus}
+                      activeAnnotation={activeAnnotation}
+                      nextExpectedMove={nextExpectedMove}
+                      hintLevel={hintLevel}
+                      hintDetails={hintDetails}
+                      showExplanation={showExplanation}
+                      onToggleExplanation={() => setShowExplanation((s) => !s)}
+                      onRequestHint={handleRequestHint}
+                      onDismissHint={() => setHintLevel(0)}
+                      onSelectStep={handleSelectStep}
+                      onStepNext={handleStepNext}
+                      onReturnToStart={handleReturnToStart}
+                      onRestart={handleRestartTutorial}
+                      feedback={feedback}
+                      correctMoves={correctMoves}
+                      wrongMoves={wrongMoves}
+                      continuationEnabled={continuationEnabled && Boolean(onContinuePlaying)}
+                      onPlayOn={() => {
+                        if (!selectedVariation || !onContinuePlaying) return;
+                        onContinuePlaying({
+                          fen: currentFen,
+                          history: selectedVariation.moves.slice(0, stepIdx).map((m) => m.san),
+                          openingId: selectedOpening.id,
+                          openingName: selectedOpening.name,
+                          variationName: selectedVariation.name,
+                          playerColor: selectedOpening.side === 'Black' ? 'b' : 'w',
+                          autoStartMode: 'ai_play',
+                        });
+                      }}
+                    />
+                  </div>
+
+                  {/* 2. Centered Responsive Chessboard directly beneath the Move & Hint Panel */}
                   <div className="opening-stage-width mx-auto">
                     <ChessBoard
                       fen={currentFen}
@@ -2108,170 +2254,30 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
                       lastMove={currentLastMove}
                       highlightSquares={highlightSquares}
                       recommendedArrows={arrowsToShow}
+                      showThemeShortcut={false}
                     />
                   </div>
 
-                  {/* 2. Compact Instruction Panel directly beneath the board (Mobile & Tablet; Desktop uses rich side panel) */}
-                  <div className="opening-stage-width mx-auto lg:hidden">
-                    <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-700/70 dark:bg-[#1B263B]">
-                      {/* Integrated 2px tutorial progress line */}
-                      <div className="h-0.5 w-full bg-slate-100 dark:bg-slate-800">
-                        <div
-                          className={`h-full transition-all duration-200 ${
-                            isLineComplete ? 'bg-[#22C55E]' : 'bg-[#E5B85C]'
-                          }`}
-                          style={{ width: `${progressPct}%` }}
-                        />
-                      </div>
-
-                      <div className="px-3 py-2">
-                        {/* Metadata row: Move # · Turn · Recommended next move */}
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex min-w-0 items-center gap-1.5 text-[11px] font-medium text-slate-600 dark:text-[#AAB7C9]">
-                            <span className="font-mono font-semibold text-slate-900 tabular-nums dark:text-[#F8FAFC]">
-                              Move {currentMoveNumber}
-                            </span>
-                            <span aria-hidden="true" className="opacity-50">
-                              ·
-                            </span>
-                            <span className="inline-flex min-w-0 items-center gap-1 truncate">
-                              <span
-                                className={`h-2 w-2 shrink-0 rounded-full border ${
-                                  currentTurnColor === 'w'
-                                    ? 'border-slate-400 bg-white'
-                                    : 'border-slate-400 bg-slate-900'
-                                }`}
-                                aria-hidden="true"
-                              />
-                              <span className="truncate">
-                                {isLineComplete
-                                  ? 'Line complete'
-                                  : opponentThinking
-                                    ? 'Opponent moving...'
-                                    : activeTurnLabel}
-                              </span>
-                            </span>
-                            {boardStatus && (
-                              <span
-                                className={`shrink-0 font-semibold ${
-                                  boardStatus.tone === 'danger'
-                                    ? 'text-[#EF4444]'
-                                    : boardStatus.tone === 'warning'
-                                      ? 'text-amber-600 dark:text-[#E5B85C]'
-                                      : 'text-sky-600 dark:text-sky-400'
-                                }`}
-                              >
-                                · {boardStatus.label}
-                              </span>
-                            )}
-                          </div>
-
-                          {lessonTab === 'learn' && nextExpectedMove ? (
-                            <span className="shrink-0 whitespace-nowrap rounded-md bg-[#E5B85C]/20 px-2 py-0.5 font-mono text-[11px] font-bold text-[#8A5D0A] tabular-nums dark:bg-[#E5B85C]/20 dark:text-[#F5D27D]">
-                              Next: {nextExpectedMove.san}
-                            </span>
-                          ) : lessonTab === 'memory' && !isLineComplete ? (
-                            <span className="shrink-0 whitespace-nowrap font-mono text-[11px] font-semibold text-slate-600 tabular-nums dark:text-[#AAB7C9]">
-                              {correctMoves}✓ {wrongMoves > 0 ? `· ${wrongMoves}✗` : ''}
-                            </span>
-                          ) : (
-                            <span className="shrink-0 whitespace-nowrap font-mono text-[11px] font-semibold text-emerald-600 tabular-nums dark:text-[#22C55E]">
-                              {stepIdx}/{totalSteps}
-                            </span>
-                          )}
-                        </div>
-
-                        {/* Explanation / Hint / Live Feedback — concise, steady height */}
-                        <div className="mt-1.5 min-h-[2.6rem] text-[12px] leading-[1.38] text-slate-700 dark:text-slate-200">
-                          {showHint && nextExpectedMove ? (
-                            <p className="flex items-start gap-1.5 rounded-lg bg-sky-500/10 px-2 py-1 text-slate-800 dark:text-[#F8FAFC]">
-                              <Lightbulb className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sky-500" />
-                              <span className="line-clamp-3">
-                                <strong className="font-semibold text-sky-700 dark:text-sky-300">Hint:</strong>{' '}
-                                {lessonTab === 'memory' && (
-                                  <span className="font-mono font-bold">{nextExpectedMove.san} — </span>
-                                )}
-                                {mobileHintText}
-                              </span>
-                            </p>
-                          ) : feedback?.kind === 'error' ? (
-                            <p className="flex items-start gap-1.5 rounded-lg bg-[#EF4444]/10 px-2 py-1 text-slate-800 dark:text-[#F8FAFC]">
-                              <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#EF4444]" />
-                              <span className="line-clamp-3">{feedback.text}</span>
-                            </p>
-                          ) : isLineComplete ? (
-                            <div className="flex items-center justify-between gap-2">
-                              <p className="flex min-w-0 items-center gap-1.5 font-medium text-emerald-700 dark:text-[#22C55E]">
-                                <CheckCircle2 className="h-4 w-4 shrink-0" />
-                                <span className="truncate">
-                                  {lessonTab === 'memory'
-                                    ? `Recall complete (${Math.round((correctMoves / Math.max(1, correctMoves + wrongMoves)) * 100)}%)`
-                                    : `${selectedVariation?.name} complete!`}
-                                </span>
-                              </p>
-                              {continuationEnabled && onContinuePlaying && selectedVariation && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    onContinuePlaying({
-                                      fen: currentFen,
-                                      history: selectedVariation.moves.slice(0, stepIdx).map((m) => m.san),
-                                      openingId: selectedOpening.id,
-                                      openingName: selectedOpening.name,
-                                      variationName: selectedVariation.name,
-                                      playerColor: selectedOpening.side === 'Black' ? 'b' : 'w',
-                                      autoStartMode: 'ai_play',
-                                    })
-                                  }
-                                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-[#E5B85C] px-2.5 py-1 text-[11px] font-bold text-[#101827] touch-manipulation"
-                                >
-                                  Play On <ArrowRight className="h-3 w-3" />
-                                </button>
-                              )}
-                            </div>
-                          ) : lessonTab === 'memory' ? (
-                            <p className="line-clamp-2 text-slate-600 dark:text-[#AAB7C9]">
-                              {feedback?.kind === 'success' || feedback?.kind === 'info' ? (
-                                <span className="font-medium text-slate-800 dark:text-[#F8FAFC]">{feedback.text}</span>
-                              ) : (
-                                <>
-                                  Recall the next move for{' '}
-                                  <strong className="text-slate-900 dark:text-[#F8FAFC]">
-                                    {selectedVariation?.name}
-                                  </strong>
-                                  . Tap Hint if you need a clue.
-                                </>
-                              )}
-                            </p>
-                          ) : activeAnnotation ? (
-                            <p className="line-clamp-3">
-                              <strong className="mr-1 font-mono font-bold text-[#8A5D0A] dark:text-[#E5B85C]">
-                                {activeMoveNotation}
-                              </strong>
-                              <span>{activeAnnotation.whyThisMove}</span>
-                            </p>
-                          ) : (
-                            <p className="line-clamp-3">
-                              <span className="font-semibold text-slate-900 dark:text-[#F8FAFC]">
-                                Goal:{' '}
-                              </span>
-                              {selectedVariation?.objective || selectedVariation?.description}
-                            </p>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* 3. Persistent Navigation Controls directly below Instruction Panel (Mobile) / below Board (Desktop) */}
+                  {/* 3. Persistent Touch Navigation Controls directly beneath Chessboard */}
                   <div className="opening-stage-width mx-auto">
                     {/* Mobile & Tablet 4-button comfortable touch bar */}
                     <div className="grid grid-cols-4 gap-1.5 lg:hidden">
                       <button
                         type="button"
+                        onClick={handleReturnToStart}
+                        disabled={stepIdx === 0}
+                        aria-label="Return to starting position"
+                        className="inline-flex min-h-[44px] items-center justify-center gap-1 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:border-[#E5B85C] active:scale-[0.98] disabled:opacity-35 touch-manipulation dark:border-slate-700/70 dark:bg-[#202D42] dark:text-[#F8FAFC]"
+                      >
+                        <SkipBack className="h-3.5 w-3.5 shrink-0" />
+                        <span>Start</span>
+                      </button>
+
+                      <button
+                        type="button"
                         onClick={handleStepBack}
                         disabled={stepIdx === 0}
-                        aria-label="Back to previous move"
+                        aria-label="Previous move"
                         className="inline-flex min-h-[44px] items-center justify-center gap-1 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:border-[#E5B85C] active:scale-[0.98] disabled:opacity-35 touch-manipulation dark:border-slate-700/70 dark:bg-[#202D42] dark:text-[#F8FAFC]"
                       >
                         <ChevronLeft className="h-4 w-4 shrink-0" />
@@ -2291,17 +2297,7 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
 
                       <button
                         type="button"
-                        onClick={handleRestartTutorial}
-                        aria-label="Restart opening tutorial"
-                        className="inline-flex min-h-[44px] items-center justify-center gap-1 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:border-[#E5B85C] active:scale-[0.98] touch-manipulation dark:border-slate-700/70 dark:bg-[#202D42] dark:text-[#F8FAFC]"
-                      >
-                        <RotateCcw className="h-3.5 w-3.5 shrink-0" />
-                        <span>Restart</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setShowHint((h) => !h)}
+                        onClick={handleRequestHint}
                         disabled={!nextExpectedMove}
                         aria-label="Show hint for recommended move"
                         aria-pressed={showHint}
@@ -2314,30 +2310,40 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
                         <Lightbulb
                           className={`h-3.5 w-3.5 shrink-0 ${showHint ? 'text-sky-500' : 'text-[#E5B85C]'}`}
                         />
-                        <span>Hint</span>
+                        <span>{hintLevel === 1 ? 'Clue +' : 'Hint'}</span>
                       </button>
                     </div>
 
                     {/* Desktop Controls Bar */}
-                    <div className="hidden items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 shadow-sm lg:flex dark:border-slate-700/60 dark:bg-[#202D42]">
+                    <div className="hidden flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-2.5 py-2 shadow-sm lg:flex dark:border-slate-700/60 dark:bg-[#202D42]">
                       <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={handleReturnToStart}
+                          disabled={stepIdx === 0}
+                          className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-700 transition hover:bg-slate-100 disabled:opacity-30 dark:text-[#F8FAFC] dark:hover:bg-[#182235]"
+                          aria-label="Return to starting position"
+                          title="Return to starting position"
+                        >
+                          <SkipBack className="h-4 w-4" />
+                        </button>
                         <button
                           type="button"
                           onClick={handleStepBack}
                           disabled={stepIdx === 0}
-                          className="inline-flex h-9 items-center gap-1 rounded-lg px-2.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 disabled:opacity-30 dark:text-[#F8FAFC] dark:hover:bg-[#182235]"
+                          className="inline-flex h-9 items-center gap-1 rounded-lg px-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 disabled:opacity-30 dark:text-[#F8FAFC] dark:hover:bg-[#182235]"
                           aria-label="Previous move"
                         >
                           <ChevronLeft className="h-4 w-4" /> Back
                         </button>
-                        <span className="px-2 font-mono text-xs text-slate-500 tabular-nums dark:text-[#AAB7C9]">
-                          {stepIdx} / {totalSteps}
+                        <span className="px-1.5 font-mono text-xs text-slate-500 tabular-nums dark:text-[#AAB7C9]">
+                          {stepIdx}/{totalSteps}
                         </span>
                         <button
                           type="button"
                           onClick={handleStepNext}
                           disabled={lessonTab === 'memory' || isLineComplete}
-                          className="inline-flex h-9 items-center gap-1 rounded-lg bg-[#E5B85C] px-3 text-xs font-bold text-[#101827] transition hover:bg-[#f0c975] disabled:bg-slate-200 disabled:text-slate-400 disabled:opacity-60 dark:disabled:bg-[#182235]"
+                          className="inline-flex h-9 items-center gap-1 rounded-lg bg-[#E5B85C] px-2.5 text-xs font-bold text-[#101827] transition hover:bg-[#f0c975] disabled:bg-slate-200 disabled:text-slate-400 disabled:opacity-60 dark:disabled:bg-[#182235]"
                           aria-label="Next move"
                         >
                           Next <ChevronRight className="h-4 w-4" />
@@ -2351,7 +2357,7 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
                           aria-checked={autoOpponentMove}
                           onClick={toggleAutoOpponentMove}
                           title="Automatically play the opponent's moves in this opening"
-                          className={`inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 text-xs font-semibold transition ${
+                          className={`inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2 text-xs font-semibold transition ${
                             autoOpponentMove
                               ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
                               : 'border-slate-200 bg-transparent text-slate-600 hover:border-[#E5B85C] dark:border-slate-600/60 dark:text-[#AAB7C9]'
@@ -2366,25 +2372,26 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
                                 : 'bg-slate-400 dark:bg-slate-500'
                             }`}
                           />
-                          Auto-Reply: {autoOpponentMove ? 'ON' : 'OFF'}
+                          Auto: {autoOpponentMove ? 'ON' : 'OFF'}
                         </button>
                         <button
                           type="button"
-                          onClick={() => setShowHint((h) => !h)}
+                          onClick={handleRequestHint}
                           disabled={!nextExpectedMove}
-                          aria-pressed={showHint}
-                          className={`inline-flex h-9 items-center gap-1 rounded-lg border px-2.5 text-xs font-semibold transition disabled:opacity-35 ${
-                            showHint
+                          aria-pressed={hintLevel > 0}
+                          className={`inline-flex h-9 items-center gap-1 whitespace-nowrap rounded-lg border px-2 text-xs font-semibold transition disabled:opacity-35 ${
+                            hintLevel > 0
                               ? 'border-sky-400 bg-sky-500/15 text-sky-700 dark:border-sky-400/70 dark:text-sky-300'
                               : 'border-slate-200 text-slate-700 hover:border-[#E5B85C] dark:border-slate-600/60 dark:text-[#AAB7C9]'
                           }`}
                         >
-                          <Lightbulb className={`h-3.5 w-3.5 ${showHint ? 'text-sky-500' : 'text-[#E5B85C]'}`} /> Hint
+                          <Lightbulb className={`h-3.5 w-3.5 ${hintLevel > 0 ? 'text-sky-500' : 'text-[#E5B85C]'}`} />
+                          <span>{hintLevel === 1 ? 'Clue +' : hintLevel === 2 ? 'Hint On' : 'Hint'}</span>
                         </button>
                         <button
                           type="button"
                           onClick={() => setFlipped((f) => !f)}
-                          className="inline-flex h-9 items-center gap-1 rounded-lg border border-slate-200 px-2.5 text-xs font-medium text-slate-700 transition hover:border-[#E5B85C] dark:border-slate-600/60 dark:text-[#AAB7C9]"
+                          className="inline-flex h-9 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-200 px-2 text-xs font-medium text-slate-700 transition hover:border-[#E5B85C] dark:border-slate-600/60 dark:text-[#AAB7C9]"
                         >
                           <FlipVertical className="h-3.5 w-3.5" /> Flip
                         </button>
@@ -2393,7 +2400,7 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
                             type="button"
                             onClick={handleToggleVoice}
                             aria-pressed={voiceEnabled && voiceUnlocked}
-                            className={`inline-flex h-9 items-center gap-1 rounded-lg border px-2.5 text-xs font-semibold transition ${
+                            className={`inline-flex h-9 items-center gap-1 whitespace-nowrap rounded-lg border px-2 text-xs font-semibold transition ${
                               voiceEnabled && voiceUnlocked
                                 ? 'border-[#E5B85C] bg-[#E5B85C]/20 text-amber-700 dark:text-[#E5B85C]'
                                 : 'border-slate-200 text-slate-700 hover:border-[#E5B85C] dark:border-slate-600/60 dark:text-[#AAB7C9]'
@@ -2411,7 +2418,7 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
                         <button
                           type="button"
                           onClick={handleRestartTutorial}
-                          className="inline-flex h-9 items-center gap-1 rounded-lg border border-slate-200 px-2.5 text-xs font-medium text-slate-700 transition hover:border-[#E5B85C] dark:border-slate-600/60 dark:text-[#AAB7C9]"
+                          className="inline-flex h-9 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-200 px-2 text-xs font-medium text-slate-700 transition hover:border-[#E5B85C] dark:border-slate-600/60 dark:text-[#AAB7C9]"
                         >
                           <RotateCcw className="h-3.5 w-3.5" /> Restart
                         </button>
@@ -2423,7 +2430,7 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
             </div>
 
             {/* Right Panel (Desktop) / Scroll-below Deep Dive (Mobile) */}
-            <div className="space-y-3 sm:space-y-4 lg:col-span-6">
+            <div className="w-full min-w-0 space-y-3 sm:space-y-4 lg:col-span-6">
               {feedback && (
                 <div
                   className={`hidden items-start gap-2.5 rounded-xl border p-3.5 text-xs leading-relaxed lg:flex ${
@@ -2447,7 +2454,7 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
 
               {/* Full Show Me Why / Move Deep-Dive Panel */}
               <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5 dark:border-slate-700/60 dark:bg-[#202D42]">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
                     <Sparkles className="h-4 w-4 shrink-0 text-[#C6922B] dark:text-[#E5B85C]" />
                     <h2 className="truncate text-sm font-bold text-slate-900 dark:text-[#F8FAFC]">
@@ -2509,10 +2516,18 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
                             Move {currentMoveNumber} ({currentTurnColor === 'w' ? 'White' : 'Black'})
                           </span>
                         </div>
-                        {showHint && nextExpectedMove && (
+                        {hintLevel > 0 && nextExpectedMove && (
                           <p className="rounded-lg border border-[#38BDF8]/40 bg-[#38BDF8]/10 px-3 py-2 text-slate-800 dark:text-[#F8FAFC]">
-                            Hint: Play <strong className="font-mono">{nextExpectedMove.san}</strong>
-                            {nextExpectedMove.challengeHint ? ` — ${nextExpectedMove.challengeHint}` : ''}
+                            {hintLevel === 1 ? (
+                              <>
+                                <strong>Clue ({hintDetails?.focusLabel}):</strong> {hintDetails?.level1Text}
+                              </>
+                            ) : (
+                              <>
+                                <strong>Solution:</strong> Play <strong className="font-mono">{nextExpectedMove.san}</strong>
+                                {hintDetails?.level2Text ? ` — ${hintDetails.level2Text}` : ''}
+                              </>
+                            )}
                           </p>
                         )}
                       </>
@@ -2624,7 +2639,7 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
                 )}
 
                 {continuationEnabled && onContinuePlaying && selectedVariation && stepIdx > 0 && !isLineComplete && (
-                  <div className="mt-3 flex items-center justify-between gap-2 border-t border-slate-200 pt-3 dark:border-slate-700/60">
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-3 dark:border-slate-700/60">
                     <span className="text-[11px] text-slate-500 dark:text-[#AAB7C9]">
                       Want to explore deviations or play on from move {Math.ceil(stepIdx / 2)}?
                     </span>
@@ -2649,20 +2664,15 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
                 )}
               </div>
 
-              {/* Algebraic Move History */}
+              {/* Algebraic Move History — Desktop Sidebar (Mobile uses interactive sequence above board) */}
               {selectedVariation && lessonTab === 'learn' && (
-                <div className="rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-700/60 dark:bg-[#202D42]">
+                <div className="hidden rounded-xl border border-slate-200 bg-white p-3 lg:block dark:border-slate-700/60 dark:bg-[#202D42]">
                   <div className="flex flex-wrap gap-1.5 font-mono text-xs">
                     {selectedVariation.moves.map((m, idx) => (
                       <button
                         key={`${m.san}-${idx}`}
                         type="button"
-                        onClick={() => {
-                          lastStepActionRef.current = 'manual';
-                          setShowHint(false);
-                          setFeedback(null);
-                          setStepIdx(idx + 1);
-                        }}
+                        onClick={() => handleSelectStep(idx + 1)}
                         className={`rounded-md px-2 py-1 tabular-nums transition touch-manipulation ${
                           stepIdx === idx + 1
                             ? 'bg-[#E5B85C] font-bold text-[#101827]'
@@ -2685,6 +2695,31 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
                 openingName={`${selectedOpening.name}${selectedVariation ? ` — ${selectedVariation.name}` : ''}`}
                 bestMove={nextExpectedMove?.san || null}
               />
+
+              {/* Board Theme Selection moved below lesson controls & panels for cleaner mobile board proximity */}
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 dark:border-slate-700/60 dark:bg-[#202D42]">
+                <div className="flex min-w-0 items-center gap-2 text-xs text-slate-600 dark:text-[#AAB7C9]">
+                  <Palette className="h-4 w-4 shrink-0 text-[#E5B85C]" />
+                  <span className="truncate">
+                    Board Theme:{' '}
+                    <strong className="text-slate-900 dark:text-[#F8FAFC]">
+                      {appearanceMode === 'cartoon' ? `Cartoon · ${activeBoardTheme.name}` : `Classic · ${activeBoardTheme.name}`}
+                    </strong>
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={openThemeModal}
+                  aria-label="Change chessboard theme"
+                  className={`inline-flex min-h-[38px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-3 py-1.5 text-xs font-semibold transition touch-manipulation ${
+                    appearanceMode === 'cartoon'
+                      ? 'border-pink-300 bg-pink-500/12 text-pink-700 hover:bg-pink-500/20 dark:border-pink-400/45 dark:bg-pink-400/15 dark:text-pink-200'
+                      : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-[#E5B85C] dark:border-slate-600 dark:bg-[#182235] dark:text-[#F8FAFC]'
+                  }`}
+                >
+                  Change Theme
+                </button>
+              </div>
             </div>
           </div>
         )}

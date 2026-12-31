@@ -260,7 +260,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
   const slideDurationMs = Math.max(110, Math.min(280, preferences.animationSpeedMs || 180));
 
   return (
-    <div className={`relative w-full max-w-full select-none touch-manipulation ${className}`}>
+    <div className={`relative mx-auto w-full max-w-full select-none touch-manipulation ${className}`}>
       <div
         className={`relative aspect-square w-full overflow-hidden transition-shadow duration-200 ${
           isCartoon ? 'rounded-2xl p-[4px] shadow-[0_14px_38px_-10px_rgba(30,27,75,0.42)]' : 'rounded-xl shadow-xl sm:shadow-2xl'
