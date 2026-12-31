@@ -775,6 +775,25 @@ export function createPhase2Router(deps: Phase2RouterDeps) {
       return;
     }
 
+    const existingAnalysis = queryOne<{ id: string; ai_feedback_text: string; created_at: string }>(
+      'SELECT id, ai_feedback_text, created_at FROM analyzed_games WHERE user_id = ? AND game_hash = ? ORDER BY created_at DESC LIMIT 1',
+      [req.userId!, analysis.gameHash]
+    );
+    if (existingAnalysis) {
+      res.status(200).json({
+        id: existingAnalysis.id,
+        ...analysis,
+        aiFeedbackText: existingAnalysis.ai_feedback_text || '',
+        createdAt: existingAnalysis.created_at,
+        awardedXp: 0,
+        awardedPoints: 0,
+        newBalance: getPointsBalance(req.userId!),
+        userXp: user.xp,
+        reusedExisting: true,
+      });
+      return;
+    }
+
     const id = makeId('ag');
     const now = new Date().toISOString();
     let awardedXp = 0;

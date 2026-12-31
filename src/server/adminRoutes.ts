@@ -468,7 +468,74 @@ export function createAcademyExtensionRouter(deps: ExtensionDeps) {
       [req.userId!]
     );
     const completedIds = completedRows.map((r) => r.reference_key);
-    res.json({ tutorials: rows.map(mapTutorial), completedIds });
+    const todayKey = new Date().toISOString().slice(0, 10);
+    const dailyRow = queryOne<{ id: string }>(
+      "SELECT id FROM point_transactions WHERE user_id = ? AND rule_id = 'tutorial_daily_drill' AND reference_key = ? AND kind = 'earn'",
+      [req.userId!, todayKey]
+    );
+    res.json({ tutorials: rows.map(mapTutorial), completedIds, dailyBonusClaimedToday: Boolean(dailyRow) });
+  });
+
+  router.post('/api/tutorials/practice-bonus', requireAuth, (req: ExtensionAuthedRequest, res) => {
+    const schema = z.object({
+      drillsCompleted: z.number().int().min(1).max(50),
+      accuracyPct: z.number().min(0).max(100),
+      mode: z.enum(['mix', 'speedrun']).default('mix'),
+    });
+    const parsed = schema.safeParse(req.body || {});
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid practice session payload.' });
+      return;
+    }
+    const { drillsCompleted, accuracyPct, mode } = parsed.data;
+    if (drillsCompleted < 2 || accuracyPct < 50) {
+      res.json({ ok: true, awarded: false, pointsAwarded: 0, dailyBonusClaimedToday: false, summary: buildPointsSummaryForUser(req.userId!) });
+      return;
+    }
+    const todayKey = new Date().toISOString().slice(0, 10);
+    const bonusPts = 30;
+    const outcome = runTransaction(() => {
+      const dup = queryOne<{ id: string }>(
+        "SELECT id FROM point_transactions WHERE user_id = ? AND rule_id = 'tutorial_daily_drill' AND reference_key = ? AND kind = 'earn'",
+        [req.userId!, todayKey]
+      );
+      if (dup) return { awarded: false, pointsAwarded: 0 };
+      const u = queryOne<{ points_balance: number; points_earned: number }>(
+        'SELECT points_balance, points_earned FROM academy_users WHERE id = ?',
+        [req.userId!]
+      );
+      if (!u) return { awarded: false, pointsAwarded: 0 };
+      const nextBalance = Number(u.points_balance || 0) + bonusPts;
+      const nextEarned = Number(u.points_earned || 0) + bonusPts;
+      const now = new Date().toISOString();
+      runSql('UPDATE academy_users SET points_balance = ?, points_earned = ?, updated_at = ? WHERE id = ?', [
+        nextBalance,
+        nextEarned,
+        now,
+        req.userId!,
+      ]);
+      runSql(
+        'INSERT INTO point_transactions (id, user_id, rule_id, reference_key, amount, balance_after, kind, description, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [
+          makeId('ptx'),
+          req.userId!,
+          'tutorial_daily_drill',
+          todayKey,
+          bonusPts,
+          nextBalance,
+          'earn',
+          `Daily tutorial ${mode === 'mix' ? 'practice mix' : 'speed run'} bonus`,
+          now,
+        ]
+      );
+      return { awarded: true, pointsAwarded: bonusPts };
+    });
+    res.json({
+      ok: true,
+      ...outcome,
+      dailyBonusClaimedToday: true,
+      summary: buildPointsSummaryForUser(req.userId!),
+    });
   });
 
   router.post('/api/tutorials/:id/complete', requireAuth, (req: ExtensionAuthedRequest, res) => {

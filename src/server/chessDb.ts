@@ -90,6 +90,10 @@ export const ALL_PERMISSIONS = [
   'settings.manage',
   'impersonate.view',
   'audit.view',
+  'adventure.view',
+  'adventure.edit',
+  'adventure.manage',
+  'adventure.admin',
 ];
 
 export const DEFAULT_ROLES: RbacRole[] = [
@@ -103,15 +107,20 @@ export const DEFAULT_ROLES: RbacRole[] = [
       'tutorials.manage', 'puzzles.manage', 'games.manage', 'moderation.manage', 'seo.manage',
       'announcements.manage', 'media.manage', 'emails.manage', 'ai.manage', 'billing.manage',
       'automations.manage', 'settings.manage', 'audit.view',
+      'adventure.view', 'adventure.edit', 'adventure.manage', 'adventure.admin',
     ],
     isSystem: true,
   },
-  { id: 'content_manager', name: 'Content Manager', description: 'Manage lessons, guides, articles, openings, SEO, and announcements.', permissions: ['dashboard.view', 'openings.manage', 'tutorials.manage', 'seo.manage', 'media.manage', 'announcements.manage'], isSystem: true },
-  { id: 'chess_editor', name: 'Chess Editor', description: 'Chess lessons, openings, tactical puzzles, and PGN game analysis.', permissions: ['dashboard.view', 'openings.manage', 'tutorials.manage', 'puzzles.manage', 'games.manage'], isSystem: true },
+  { id: 'adventure_super_admin', name: 'Adventure Super Admin', description: 'Unrestricted Adventure Mode control center, snapshots, players & settings.', permissions: ['dashboard.view', 'adventure.view', 'adventure.edit', 'adventure.manage', 'adventure.admin'], isSystem: true },
+  { id: 'adventure_manager', name: 'Adventure Manager', description: 'Manage Adventure worlds, levels, players, events, rewards & notifications.', permissions: ['dashboard.view', 'adventure.view', 'adventure.edit', 'adventure.manage'], isSystem: true },
+  { id: 'adventure_editor', name: 'Adventure Editor', description: 'Create and edit Adventure worlds, levels, positions, templates & hints.', permissions: ['dashboard.view', 'adventure.view', 'adventure.edit'], isSystem: true },
+  { id: 'adventure_viewer', name: 'Adventure Viewer', description: 'Read-only Adventure dashboard, analytics, diagnostics & inspection.', permissions: ['dashboard.view', 'adventure.view'], isSystem: true },
+  { id: 'content_manager', name: 'Content Manager', description: 'Manage lessons, guides, articles, openings, SEO, and announcements.', permissions: ['dashboard.view', 'openings.manage', 'tutorials.manage', 'seo.manage', 'media.manage', 'announcements.manage', 'adventure.view', 'adventure.edit'], isSystem: true },
+  { id: 'chess_editor', name: 'Chess Editor', description: 'Chess lessons, openings, tactical puzzles, and PGN game analysis.', permissions: ['dashboard.view', 'openings.manage', 'tutorials.manage', 'puzzles.manage', 'games.manage', 'adventure.view', 'adventure.edit'], isSystem: true },
   { id: 'finance_manager', name: 'Finance Manager', description: 'Subscriptions, revenue analytics, and coupons.', permissions: ['dashboard.view', 'revenue.view', 'analytics.view', 'billing.manage'], isSystem: true },
-  { id: 'support_agent', name: 'Support Agent', description: 'Assist learners and inspect account status.', permissions: ['dashboard.view', 'users.manage', 'impersonate.view'], isSystem: true },
+  { id: 'support_agent', name: 'Support Agent', description: 'Assist learners and inspect account status.', permissions: ['dashboard.view', 'users.manage', 'impersonate.view', 'adventure.view'], isSystem: true },
   { id: 'moderator', name: 'Moderator', description: 'Users, reports, comments, and discussions.', permissions: ['dashboard.view', 'users.manage', 'moderation.manage', 'audit.view'], isSystem: true },
-  { id: 'analyst', name: 'Analyst', description: 'Read-only access to statistics, analytics, and reports.', permissions: ['dashboard.view', 'revenue.view', 'analytics.view', 'audit.view'], isSystem: true },
+  { id: 'analyst', name: 'Analyst', description: 'Read-only access to statistics, analytics, and reports.', permissions: ['dashboard.view', 'revenue.view', 'analytics.view', 'audit.view', 'adventure.view'], isSystem: true },
   { id: 'learner', name: 'Learner', description: 'Standard academy member.', permissions: [], isSystem: true },
 ];
 
@@ -189,6 +198,138 @@ export const DEFAULT_TUTORIALS: Omit<TutorialLesson, 'updatedAt'>[] = [
     published: true,
     scheduledAt: null,
     rewardPoints: 100,
+  },
+  {
+    id: 'tut_forks_double_attacks',
+    title: 'Knight & Queen Forks (Double Attacks)',
+    category: 'Tactics',
+    difficulty: 'Beginner',
+    orderIndex: 5,
+    durationMinutes: 7,
+    fen: 'r3k2r/ppp2ppp/8/3N4/8/8/PPP2PPP/4R1K1 w kq - 0 1',
+    contentMd: 'A fork attacks two or more valuable targets in a single move. Knights excel at forks because they jump over pieces and strike targets sharing the same square color — especially the king and rook or queen.',
+    quizQuestion: 'Which property must two pieces share to be forked by a knight?',
+    quizOptions: [
+      'They must stand on squares of the same color',
+      'They must stand on the same file',
+      'They must be defended by a pawn',
+      'They must be on the back rank',
+    ],
+    quizAnswer: 'They must stand on squares of the same color',
+    prerequisiteId: null,
+    published: true,
+    scheduledAt: null,
+    rewardPoints: 120,
+  },
+  {
+    id: 'tut_back_rank',
+    title: 'Back-Rank Tactics & Luft',
+    category: 'Tactics',
+    difficulty: 'Beginner',
+    orderIndex: 6,
+    durationMinutes: 6,
+    fen: '6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1',
+    contentMd: 'When a castled king remains trapped behind an unmoved pawn shield on f7-g7-h7, a single rook or queen check on the 8th rank delivers checkmate. Always create "luft" (an escape square) once heavy pieces hit open files.',
+    quizQuestion: 'What does "luft" mean in chess?',
+    quizOptions: [
+      'An escape square created for a castled king',
+      'A pawn sacrifice in the opening',
+      'Trading rooks for knights',
+      'Capturing en passant',
+    ],
+    quizAnswer: 'An escape square created for a castled king',
+    prerequisiteId: null,
+    published: true,
+    scheduledAt: null,
+    rewardPoints: 120,
+  },
+  {
+    id: 'tut_pins_skewers',
+    title: 'Pins, Skewers & X-Ray Pressure',
+    category: 'Tactics',
+    difficulty: 'Intermediate',
+    orderIndex: 7,
+    durationMinutes: 8,
+    fen: '4k3/8/3p4/4q3/8/8/8/3R1K2 w - - 0 1',
+    contentMd: 'Bishops, rooks, and queens create lethal straight-line pressure. A pin traps a lesser piece in front of a royal target, while a skewer forces the high-value piece to flee and exposes the piece behind it.',
+    quizQuestion: 'How does a skewer differ from a pin?',
+    quizOptions: [
+      'In a skewer, the more valuable piece stands in front',
+      'A skewer can only be executed by a knight',
+      'Pins are illegal in tournament play',
+      'Skewers only happen with pawns',
+    ],
+    quizAnswer: 'In a skewer, the more valuable piece stands in front',
+    prerequisiteId: 'tut_forks_double_attacks',
+    published: true,
+    scheduledAt: null,
+    rewardPoints: 125,
+  },
+  {
+    id: 'tut_discovered_attacks',
+    title: 'Discovered Attacks & Checks',
+    category: 'Tactics',
+    difficulty: 'Intermediate',
+    orderIndex: 8,
+    durationMinutes: 9,
+    fen: '3qk2r/ppp2ppp/2n5/3pN3/8/8/PPP2PPP/R2QR1K1 w kq - 0 1',
+    contentMd: 'A discovered attack unleashes a hidden rook, bishop, or queen when another piece steps out of its line of fire. Discovered checks are especially devastating because the moving piece can grab material while the opponent must answer the check.',
+    quizQuestion: 'What is the ONLY legal response to a double check?',
+    quizOptions: [
+      'Move the king',
+      'Capture one of the checking pieces',
+      'Block one of the lines',
+      'Castle out of check',
+    ],
+    quizAnswer: 'Move the king',
+    prerequisiteId: 'tut_pins_skewers',
+    published: true,
+    scheduledAt: null,
+    rewardPoints: 150,
+  },
+  {
+    id: 'tut_open_files_outposts',
+    title: 'Open Files, Outposts & 7th Rank Rooks',
+    category: 'Strategy',
+    difficulty: 'Intermediate',
+    orderIndex: 9,
+    durationMinutes: 8,
+    fen: 'r3k2r/ppp2ppp/2p5/8/4P3/2N5/PPP2PPP/R3R1K1 w kq - 0 1',
+    contentMd: 'Without tactical blunders, games are won by superior piece placement. Place rooks on open files and invade the 7th rank to attack enemy pawns sideways, and anchor knights on protected outposts no enemy pawn can kick away.',
+    quizQuestion: 'Why is the 7th rank such a powerful square for an active rook?',
+    quizOptions: [
+      'It attacks sideways enemy pawns and traps the king',
+      'It automatically promotes pawns',
+      'It stops knights from jumping',
+      'It lets the rook move diagonally',
+    ],
+    quizAnswer: 'It attacks sideways enemy pawns and traps the king',
+    prerequisiteId: 'tut_center_control',
+    published: true,
+    scheduledAt: null,
+    rewardPoints: 140,
+  },
+  {
+    id: 'tut_pawn_endgame_opposition',
+    title: 'King Activity & Pawn Opposition',
+    category: 'Endgames',
+    difficulty: 'Advanced',
+    orderIndex: 10,
+    durationMinutes: 10,
+    fen: '4k3/8/8/4K3/4P3/8/8/8 w - - 0 1',
+    contentMd: 'Once queens leave the board, the king transforms into a powerhouse! March your king in front of your passed pawn and seize direct opposition (face-to-face with one empty square between) to force the enemy king to give way.',
+    quizQuestion: 'When kings face each other with one empty square between, who holds the opposition?',
+    quizOptions: [
+      'The player who just moved (opponent must move next)',
+      'The player whose turn it is to move',
+      'The player with the pawn closer to the edge',
+      'Neither player can benefit from opposition',
+    ],
+    quizAnswer: 'The player who just moved (opponent must move next)',
+    prerequisiteId: 'tut_open_files_outposts',
+    published: true,
+    scheduledAt: null,
+    rewardPoints: 175,
   },
 ];
 
@@ -873,10 +1014,10 @@ export async function initChessDb(): Promise<Database> {
     }
   }
 
-  // Seed tutorials
-  const tutCount = queryOne<{ c: number }>('SELECT COUNT(*) as c FROM tutorials');
-  if (!tutCount || tutCount.c === 0) {
-    for (const t of DEFAULT_TUTORIALS) {
+  // Seed tutorials incrementally so existing DBs gain new interactive lessons without losing progress
+  for (const t of DEFAULT_TUTORIALS) {
+    const exists = queryOne<{ id: string }>('SELECT id FROM tutorials WHERE id = ?', [t.id]);
+    if (!exists) {
       dbInstance.run(
         `INSERT INTO tutorials (id, title, category, difficulty, order_index, duration_minutes, fen, content_md, quiz_question, quiz_options_json, quiz_answer, prerequisite_id, published, scheduled_at, reward_points, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -1064,7 +1205,7 @@ export async function initChessDb(): Promise<Database> {
         'INSERT INTO rbac_roles (id, name, description, permissions_json, is_system) VALUES (?, ?, ?, ?, ?)',
         [role.id, role.name, role.description, JSON.stringify(role.permissions), role.isSystem ? 1 : 0]
       );
-    } else if (role.id === 'admin' || role.id === 'content_manager' || role.id === 'moderator' || role.id === 'analyst' || role.id === 'support_agent') {
+    } else if (role.id !== 'super_admin' && role.id !== 'learner') {
       dbInstance.run('UPDATE rbac_roles SET permissions_json = ? WHERE id = ? AND is_system = 1', [
         JSON.stringify(role.permissions),
         role.id,

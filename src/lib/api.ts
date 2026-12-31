@@ -27,9 +27,21 @@ import type {
   RbacRole,
   RoomColorChoice,
   RoomSummary,
+  SovereignAnalysisAccessInfo,
+  SovereignAnalysisConfig,
   SubscriptionPlanDef,
   TimeControlId,
   TutorialLesson,
+  AdventureChallengeTemplate,
+  AdventureConfigSnapshot,
+  AdventureCustomAchievement,
+  AdventureDiagnosticIssue,
+  AdventureEvent,
+  AdventureNotificationTemplate,
+  AdventureStarRulesOverride,
+  AdventureVisualAsset,
+  AdventureWorldVisualConfig,
+  GlobalAdventureSettings,
 } from '../chess/types.ts';
 
 let token: string | null = null;
@@ -220,11 +232,17 @@ export const academyApi = {
       method: 'POST',
       body: JSON.stringify({ openingId, difficulty, syncExistingEntitlements }),
     }),
-  getTutorials: () => req<{ tutorials: TutorialLesson[]; completedIds: string[] }>('/api/tutorials'),
+  getTutorials: () =>
+    req<{ tutorials: TutorialLesson[]; completedIds: string[]; dailyBonusClaimedToday?: boolean }>('/api/tutorials'),
   completeTutorial: (id: string, answer: string) =>
     req<{ ok: boolean; awarded: boolean; pointsAwarded: number; summary: PointsSummary }>(
       `/api/tutorials/${encodeURIComponent(id)}/complete`,
       { method: 'POST', body: JSON.stringify({ answer }) }
+    ),
+  claimTutorialPracticeBonus: (payload: { drillsCompleted: number; accuracyPct: number; mode: 'mix' | 'speedrun' }) =>
+    req<{ ok: boolean; awarded: boolean; pointsAwarded: number; dailyBonusClaimedToday: boolean; summary: PointsSummary }>(
+      '/api/tutorials/practice-bonus',
+      { method: 'POST', body: JSON.stringify(payload) }
     ),
 
   // Admin: Permissions & Overview
@@ -2169,8 +2187,14 @@ export const academyApi = {
   getAdventureOverview: () =>
     req<{
       enabled: boolean;
+      maintenanceMode?: boolean;
+      maintenanceMessage?: string;
       endgameWorldEnabled?: boolean;
       endgameStarRules?: EndgameStarRules;
+      xpMultiplier?: number;
+      pointsMultiplier?: number;
+      activeEvents?: AdventureEvent[];
+      globalSettings?: Partial<GlobalAdventureSettings>;
       totalStars: number;
       maxStars: number;
       worlds: {
@@ -2190,6 +2214,11 @@ export const academyApi = {
         userCompletedCount: number;
         isUnlocked: boolean;
         accessOverride?: 'grant' | 'revoke' | null;
+        unlockType?: string;
+        pointsCost?: number;
+        requiredXp?: number;
+        requiredAchievementId?: string;
+        visualConfig?: AdventureWorldVisualConfig;
       }[];
       nextLevel: {
         worldId: string;
@@ -2278,6 +2307,16 @@ export const academyApi = {
         isPublished?: boolean;
         briefing?: EndgameBriefing | null;
         postgame?: EndgamePostGameNotes | null;
+        timeLimitSec?: number;
+        moveLimit?: number;
+        mistakeAllowance?: number;
+        completionMessage?: string;
+        tutorialText?: string;
+        aiStyle?: string;
+        aiDepthOverride?: number;
+        aiThinkMs?: number;
+        starRulesOverride?: AdventureStarRulesOverride | null;
+        accessOverride?: 'grant' | 'revoke' | null;
       };
       userProgress: {
         stars: number;
@@ -2317,6 +2356,8 @@ export const academyApi = {
       accuracy: number;
       hintsUsed: number;
       movesTaken: number;
+      durationSec?: number;
+      abandoned?: boolean;
     }
   ) =>
     req<{ success: boolean }>(`/api/adventure/levels/${encodeURIComponent(levelId)}/attempt`, {
@@ -2332,6 +2373,7 @@ export const academyApi = {
       movesTaken: number;
       accuracy?: number;
       outcome?: 'win' | 'draw';
+      durationSec?: number;
     }
   ) =>
     req<{
@@ -2985,8 +3027,1132 @@ export const academyApi = {
         createdAt: string;
       }[];
     }>(`/api/admin/phase5/analytics?range=${encodeURIComponent(range)}`),
+
+  // ════ Sovereign Gauntlet AI Analysis ════
+  getSovereignAnalysisConfig: () =>
+    req<SovereignAnalysisAccessInfo>('/api/adventure/sovereign/analysis-config'),
+
+  recordSovereignAnalysisUsage: (payload: {
+    levelId: string;
+    movesAnalyzed: number;
+    depthUsed: number;
+    durationMs: number;
+  }) =>
+    req<{ ok: boolean; access: SovereignAnalysisAccessInfo }>(
+      '/api/adventure/sovereign/analysis-usage',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  adminGetSovereignAnalysis: () =>
+    req<{
+      config: SovereignAnalysisConfig;
+      metrics: {
+        totalAnalyses: number;
+        analysesToday: number;
+        uniquePlayers: number;
+        avgDurationMs: number;
+        avgMovesAnalyzed: number;
+        freeCount: number;
+        proCount: number;
+        adminCount: number;
+      };
+      recentLogs: Array<{
+        id: string;
+        userId: string;
+        userName: string;
+        userEmail: string;
+        levelId: string;
+        movesAnalyzed: number;
+        depthUsed: number;
+        durationMs: number;
+        tier: string;
+        createdAt: string;
+      }>;
+    }>('/api/admin/sovereign-analysis'),
+
+  adminUpdateSovereignAnalysis: (payload: SovereignAnalysisConfig) =>
+    req<{ success: boolean; config: SovereignAnalysisConfig }>('/api/admin/sovereign-analysis', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  // ════ Player Adventure Notifications & Point Unlocks ════
+  getAdventureNotifications: () =>
+    req<{
+      notifications: Array<{
+        id: string;
+        triggerEvent: string;
+        title: string;
+        body: string;
+        isRead: boolean;
+        createdAt: string;
+      }>;
+      unreadCount: number;
+    }>('/api/adventure/notifications'),
+
+  markAdventureNotificationsRead: () =>
+    req<{ success: boolean }>('/api/adventure/notifications/read', { method: 'POST' }),
+
+  unlockAdventureWorldWithPoints: (worldId: string) =>
+    req<{ success: boolean; newBalance: number; worldTitle: string }>(
+      `/api/adventure/worlds/${encodeURIComponent(worldId)}/unlock-with-points`,
+      { method: 'POST' }
+    ),
+
+  // ════ Adventure System Control Center (Admin) ════
+  adminAdvBootstrap: () =>
+    req<{
+      permissions: { actorName: string; roleId: string; canView: boolean; canEdit: boolean; canManage: boolean; canAdmin: boolean };
+      settings: GlobalAdventureSettings;
+      worlds: Array<Record<string, unknown>>;
+      templates: AdventureChallengeTemplate[];
+      achievements: AdventureCustomAchievement[];
+      events: AdventureEvent[];
+      notifications: AdventureNotificationTemplate[];
+      assets: AdventureVisualAsset[];
+      snapshots: AdventureConfigSnapshot[];
+      recentAudit: Array<{
+        id: string;
+        actorName: string;
+        action: string;
+        target: string;
+        details: string;
+        createdAt: string;
+      }>;
+    }>('/api/admin/adventure-control/bootstrap'),
+
+  adminAdvSearch: (q: string) =>
+    req<{
+      results: Array<{ kind: string; id: string; title: string; subtitle: string; section: string }>;
+    }>(`/api/admin/adventure-control/search?q=${encodeURIComponent(q)}`),
+
+  adminAdvDashboard: (params: {
+    startDate?: string;
+    endDate?: string;
+    worldId?: string;
+    levelId?: string;
+    difficulty?: string;
+    tier?: 'all' | 'free' | 'premium';
+  }) => {
+    const qs = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v) qs.set(k, String(v));
+    });
+    return req<{
+      kpis: {
+        totalWorlds: number;
+        publishedWorlds: number;
+        unpublishedWorlds: number;
+        totalLevels: number;
+        registeredPlayers: number;
+        totalPlatformUsers: number;
+        activeAdventurePlayers: number;
+        totalCompletedLevels: number;
+        totalCompletedWorlds: number;
+        avgLevelCompletionRatePct: number;
+        avgStarsEarned: number;
+        avgTimeSpentSec: number;
+        totalXpAwarded: number;
+        totalPointsAwarded: number;
+        achievementsEarned: number;
+        freeParticipants: number;
+        proParticipants: number;
+        abandonmentRatePct: number;
+        analysisUsageCount: number;
+        totalHintsUsed: number;
+        activeEventsCount: number;
+      };
+      highlights: {
+        mostPopularWorlds: Array<{ worldId: string; title: string; completions: number; uniquePlayers: number; completionRatePct: number }>;
+        mostPopularLevels: Array<{ id: string; title: string; worldTitle: string; completions: number; attempts: number }>;
+        hardestLevels: Array<{ id: string; title: string; worldTitle: string; failureRatePct: number; avgAccuracy: number; attempts: number }>;
+        highestFailureLevels: Array<{ id: string; title: string; worldTitle: string; failureRatePct: number; attempts: number }>;
+      };
+      charts: {
+        dailySeries: Array<{ date: string; completions: number; attempts: number }>;
+        starDistribution: Array<{ label: string; stars: number; count: number }>;
+        worldFunnel: Array<{
+          worldId: string;
+          worldNumber: number;
+          title: string;
+          themeColor?: string;
+          publishedLevels: number;
+          completions: number;
+          uniquePlayers: number;
+          worldCompletions: number;
+          completionRatePct: number;
+          avgStars: number;
+        }>;
+        tierSplit: Array<{ name: string; value: number }>;
+      };
+      levelBreakdown: Array<{
+        id: string;
+        worldId: string;
+        worldTitle: string;
+        levelNumber: number;
+        title: string;
+        difficulty: string;
+        completions: number;
+        attempts: number;
+        wins: number;
+        draws: number;
+        losses: number;
+        abandoned: number;
+        failureRatePct: number;
+        completionRatePct: number;
+        avgStars: number;
+        avgAccuracy: number;
+        avgDurationSec: number;
+      }>;
+      worldFunnel: Array<Record<string, unknown>>;
+    }>(`/api/admin/adventure-control/dashboard?${qs.toString()}`);
+  },
+
+  adminAdvExportCsvUrl: (params: {
+    startDate?: string;
+    endDate?: string;
+    worldId?: string;
+    tier?: string;
+  }) => {
+    const qs = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v) qs.set(k, String(v));
+    });
+    return `/api/admin/adventure-control/analytics/export?${qs.toString()}`;
+  },
+
+  adminAdvCreateWorld: (payload: Record<string, unknown>) =>
+    req<{ success: boolean; id: string }>('/api/admin/adventure-control/worlds', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  adminAdvUpdateWorld: (worldId: string, payload: Record<string, unknown>) =>
+    req<{ success: boolean }>(`/api/admin/adventure-control/worlds/${encodeURIComponent(worldId)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  adminAdvDuplicateWorld: (worldId: string) =>
+    req<{ success: boolean; id: string; title: string }>(
+      `/api/admin/adventure-control/worlds/${encodeURIComponent(worldId)}/duplicate`,
+      { method: 'POST' }
+    ),
+
+  adminAdvReorderWorlds: (worldIds: string[]) =>
+    req<{ success: boolean }>('/api/admin/adventure-control/worlds/reorder', {
+      method: 'POST',
+      body: JSON.stringify({ worldIds }),
+    }),
+
+  adminAdvDeleteWorld: (worldId: string, force = false) =>
+    req<{ success: boolean; deleted?: boolean; warning?: string; dependencies?: Record<string, number> }>(
+      `/api/admin/adventure-control/worlds/${encodeURIComponent(worldId)}${force ? '?force=true' : ''}`,
+      { method: 'DELETE' }
+    ),
+
+  adminAdvGetWorldLevels: (worldId: string) =>
+    req<{ levels: Array<Record<string, unknown>> }>(
+      `/api/admin/adventure-control/worlds/${encodeURIComponent(worldId)}/levels`
+    ),
+
+  adminAdvCreateLevel: (worldId: string, payload: Record<string, unknown>) =>
+    req<{ success: boolean; id: string }>(
+      `/api/admin/adventure-control/worlds/${encodeURIComponent(worldId)}/levels`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
+  adminAdvUpdateLevel: (levelId: string, payload: Record<string, unknown>) =>
+    req<{ success: boolean }>(`/api/admin/adventure-control/levels/${encodeURIComponent(levelId)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  adminAdvDuplicateLevel: (levelId: string) =>
+    req<{ success: boolean; id: string }>(
+      `/api/admin/adventure-control/levels/${encodeURIComponent(levelId)}/duplicate`,
+      { method: 'POST' }
+    ),
+
+  adminAdvReorderLevels: (worldId: string, levelIds: string[]) =>
+    req<{ success: boolean }>(
+      `/api/admin/adventure-control/worlds/${encodeURIComponent(worldId)}/levels/reorder`,
+      { method: 'POST', body: JSON.stringify({ levelIds }) }
+    ),
+
+  adminAdvDeleteLevel: (levelId: string) =>
+    req<{ success: boolean }>(`/api/admin/adventure-control/levels/${encodeURIComponent(levelId)}`, {
+      method: 'DELETE',
+    }),
+
+  adminAdvValidateChess: (payload: {
+    fen: string;
+    solutionMoves?: string[];
+    acceptableLines?: string[][];
+  }) =>
+    req<{
+      valid: boolean;
+      fen: string;
+      turn?: 'w' | 'b';
+      legalMoves?: string[];
+      pieceCount?: number;
+      inCheck?: boolean;
+      isGameOver?: boolean;
+      moveValidationErrors: string[];
+      error?: string;
+    }>('/api/admin/adventure-control/validate-chess', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  adminAdvCreateTemplate: (payload: Record<string, unknown>) =>
+    req<{ success: boolean; id: string }>('/api/admin/adventure-control/templates', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  adminAdvDeleteTemplate: (id: string) =>
+    req<{ success: boolean }>(`/api/admin/adventure-control/templates/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  adminAdvInstantiateTemplate: (templateId: string, worldId: string) =>
+    req<{ success: boolean; id: string }>(
+      `/api/admin/adventure-control/templates/${encodeURIComponent(templateId)}/instantiate`,
+      { method: 'POST', body: JSON.stringify({ worldId }) }
+    ),
+
+  adminAdvCreateAchievement: (payload: Record<string, unknown>) =>
+    req<{ success: boolean; id: string }>('/api/admin/adventure-control/achievements', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  adminAdvUpdateAchievement: (id: string, payload: Record<string, unknown>) =>
+    req<{ success: boolean }>(`/api/admin/adventure-control/achievements/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  adminAdvDeleteAchievement: (id: string) =>
+    req<{ success: boolean }>(`/api/admin/adventure-control/achievements/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  adminAdvSimulateScoring: (payload: {
+    worldId?: string;
+    levelId?: string;
+    accuracy: number;
+    hintsUsed: number;
+    movesTaken: number;
+    isFirstCompletion?: boolean;
+    prevStars?: number;
+  }) =>
+    req<{
+      stars: number;
+      xpBase: number;
+      xpFinal: number;
+      pointsBase: number;
+      pointsFinal: number;
+      score: number;
+      xpMultiplier: number;
+      pointsMultiplier: number;
+      activeEvents: string[];
+      rulesUsed: Record<string, number>;
+    }>('/api/admin/adventure-control/simulate-scoring', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  adminAdvPreviewPersona: (persona: 'new_player' | 'free_user' | 'premium_user' | 'returning_player') =>
+    req<{
+      persona: string;
+      assumedStars: number;
+      assumedXp: number;
+      isPremium: boolean;
+      worlds: Array<{
+        id: string;
+        worldNumber: number;
+        title: string;
+        isPublished: boolean;
+        isActive: boolean;
+        isSecret: boolean;
+        unlockType: string;
+        wouldBeUnlocked: boolean;
+        lockReason: string;
+      }>;
+    }>(`/api/admin/adventure-control/preview-persona?persona=${encodeURIComponent(persona)}`),
+
+  adminAdvCreateEvent: (payload: Record<string, unknown>) =>
+    req<{ success: boolean; id: string }>('/api/admin/adventure-control/events', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  adminAdvUpdateEvent: (id: string, payload: Record<string, unknown>) =>
+    req<{ success: boolean }>(`/api/admin/adventure-control/events/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  adminAdvDeleteEvent: (id: string) =>
+    req<{ success: boolean }>(`/api/admin/adventure-control/events/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  adminAdvUpdateNotification: (id: string, payload: Record<string, unknown>) =>
+    req<{ success: boolean }>(`/api/admin/adventure-control/notifications/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  adminAdvUploadAsset: (payload: {
+    name: string;
+    category: 'world_banner' | 'world_bg' | 'intro_art' | 'icon' | 'completion_art';
+    dataUrl: string;
+  }) =>
+    req<{ success: boolean; asset: AdventureVisualAsset }>('/api/admin/adventure-control/assets', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  adminAdvDeleteAsset: (id: string) =>
+    req<{ success: boolean }>(`/api/admin/adventure-control/assets/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  adminAdvGetPlayers: (q = '') =>
+    req<{
+      players: Array<{
+        id: string;
+        name: string;
+        email: string;
+        role: string;
+        subscription: string;
+        xp: number;
+        pointsBalance: number;
+        completedLevels: number;
+        totalStars: number;
+        failedAttempts: number;
+        avgDurationSec: number;
+        activeLevelId: string | null;
+        lastActivityAt: string;
+      }>;
+    }>(`/api/admin/adventure-control/players?q=${encodeURIComponent(q)}`),
+
+  adminAdvGetPlayerDetail: (userId: string) =>
+    req<{
+      player: {
+        id: string;
+        name: string;
+        email: string;
+        role: string;
+        subscription: string;
+        xp: number;
+        pointsBalance: number;
+        lastSeenAt: string;
+      };
+      worlds: Array<Record<string, unknown>>;
+      progress: Array<Record<string, unknown>>;
+      attempts: Array<Record<string, unknown>>;
+      levelOverrides: Array<{ level_id: string; access_mode: string }>;
+      customAchievementsEarned: Array<{ achievement_id: string; granted_via: string; granted_at: string }>;
+      snapshots: Array<{ id: string; actor_name: string; reason: string; created_at: string }>;
+      note: { note: string; updated_by: string; updated_at: string };
+    }>(`/api/admin/adventure-control/players/${encodeURIComponent(userId)}`),
+
+  adminAdvSetPlayerWorldAccess: (userId: string, worldId: string, mode: 'grant' | 'revoke' | 'clear') =>
+    req<{ success: boolean }>(`/api/admin/adventure-control/players/${encodeURIComponent(userId)}/world-access`, {
+      method: 'POST',
+      body: JSON.stringify({ worldId, mode }),
+    }),
+
+  adminAdvSetPlayerLevelAccess: (userId: string, levelId: string, mode: 'grant' | 'revoke' | 'clear') =>
+    req<{ success: boolean }>(`/api/admin/adventure-control/players/${encodeURIComponent(userId)}/level-access`, {
+      method: 'POST',
+      body: JSON.stringify({ levelId, mode }),
+    }),
+
+  adminAdvGrantPlayerAchievement: (userId: string, achievementId: string) =>
+    req<{ success: boolean }>(`/api/admin/adventure-control/players/${encodeURIComponent(userId)}/grant-achievement`, {
+      method: 'POST',
+      body: JSON.stringify({ achievementId }),
+    }),
+
+  adminAdvGrantPlayerReward: (userId: string, payload: { xpDelta: number; pointsDelta: number; reason: string }) =>
+    req<{ success: boolean; xp: number; pointsBalance: number }>(
+      `/api/admin/adventure-control/players/${encodeURIComponent(userId)}/grant-reward`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
+  adminAdvResetPlayerProgress: (
+    userId: string,
+    payload: { scope: 'all' | 'world' | 'level'; worldId?: string; levelId?: string; reason?: string }
+  ) =>
+    req<{ success: boolean; snapshotId: string }>(
+      `/api/admin/adventure-control/players/${encodeURIComponent(userId)}/reset-progress`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
+  adminAdvRestorePlayerSnapshot: (snapshotId: string) =>
+    req<{ success: boolean }>('/api/admin/adventure-control/players/restore-snapshot', {
+      method: 'POST',
+      body: JSON.stringify({ snapshotId }),
+    }),
+
+  adminAdvSavePlayerNote: (userId: string, note: string) =>
+    req<{ success: boolean }>(`/api/admin/adventure-control/players/${encodeURIComponent(userId)}/note`, {
+      method: 'PUT',
+      body: JSON.stringify({ note }),
+    }),
+
+  adminAdvRunDiagnostics: () =>
+    req<{
+      scannedAt: string;
+      totalIssues: number;
+      criticalCount: number;
+      warningCount: number;
+      infoCount: number;
+      issues: AdventureDiagnosticIssue[];
+    }>('/api/admin/adventure-control/diagnostics/run', { method: 'POST' }),
+
+  adminAdvSandboxSimulateRun: (payload: { levelId: string; moves?: string[] }) =>
+    req<{
+      success: boolean;
+      levelTitle: string;
+      playMode: string;
+      fenValid: boolean;
+      solutionValidation: Record<string, unknown>;
+      simulatedMovesApplied: string[];
+      invalidMove?: string;
+      finalFen?: string;
+      inCheck?: boolean;
+      isCheckmate?: boolean;
+      scoringPreview: Record<string, unknown>;
+    }>('/api/admin/adventure-control/sandbox/simulate-run', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  adminAdvSaveSettings: (payload: Partial<GlobalAdventureSettings>) =>
+    req<{ success: boolean; settings: GlobalAdventureSettings; snapshotId?: string }>(
+      '/api/admin/adventure-control/settings',
+      { method: 'PUT', body: JSON.stringify(payload) }
+    ),
+
+  adminAdvCreateSnapshot: (label: string) =>
+    req<{ success: boolean; snapshot: AdventureConfigSnapshot }>('/api/admin/adventure-control/snapshots', {
+      method: 'POST',
+      body: JSON.stringify({ label }),
+    }),
+
+  adminAdvRestoreSnapshot: (id: string) =>
+    req<{ success: boolean }>(`/api/admin/adventure-control/snapshots/${encodeURIComponent(id)}/restore`, {
+      method: 'POST',
+    }),
+
+  // ── Adventure Ops: Command Center, Simulator, Health, Safety & Governance ──
+  adminAdvOpsCommandCenter: () =>
+    req<{
+      overallStatus: 'green' | 'yellow' | 'red';
+      emergencyLockdownAll: boolean;
+      counts: {
+        errors: number;
+        warnings: number;
+        worldsNeedingReview: number;
+        totalWorlds: number;
+        stuckLevels: number;
+        stuckPlayers: number;
+        activeLockdowns: number;
+        pendingApprovals: number;
+        activePlayersNow: number;
+        failedAutoTests: number;
+      };
+      worldHealth: Array<{
+        worldId: string;
+        worldNumber: number;
+        title: string;
+        status: 'green' | 'yellow' | 'red';
+        lockedDown: boolean;
+        lockedLevelsCount: number;
+        levelsCount: number;
+        publishedLevelsCount: number;
+        errors: number;
+        warnings: number;
+        issues: Array<{ id: string; severity: string; message: string; suggestion: string; targetTitle: string }>;
+      }>;
+      topWarnings: Array<{ id: string; severity: string; category: string; targetTitle: string; message: string; suggestion: string }>;
+      lastTestRun: { id: string; totalLevels: number; passedCount: number; warningCount: number; failedCount: number; createdAt: string } | null;
+      activeLockdowns: Array<{ id: string; scope: string; targetId: string; targetTitle: string; reason: string; lockedBy: string; createdAt: string }>;
+      pendingApprovals: Array<{ id: string; actionType: string; targetLabel: string; summary: string; requestedBy: string; createdAt: string }>;
+      recentChanges: Array<{ id: string; entityType: string; entityId: string; entityTitle: string; action: string; actorName: string; note: string; createdAt: string }>;
+      recentAudit: Array<{ id: string; actorName: string; action: string; target: string; details: string; createdAt: string }>;
+      automations: Array<{ id: string; name: string; taskType: string; scheduleCron: string; enabled: boolean; lastRunAt: string | null; lastStatus: string | null }>;
+    }>('/api/admin/adventure-ops/command-center'),
+
+  adminAdvOpsSimulateJourney: (payload: {
+    persona: 'beginner' | 'intermediate' | 'master' | 'grandmaster';
+    subscription: 'free' | 'premium';
+    startingXp: number;
+    startingPoints: number;
+    xpMultiplierOverride?: number;
+    pointsMultiplierOverride?: number;
+    aiDifficultyOverride?: string;
+    ignorePremiumLock?: boolean;
+    ignoreSequentialLock?: boolean;
+    simulatedAccuracy?: number;
+    simulatedHints?: number;
+    simulatedElapsedSec?: number;
+    autoCompleteWorldIds?: string[];
+  }) =>
+    req<{
+      simulationOnly: true;
+      mutatedDatabase: false;
+      persona: string;
+      subscription: string;
+      multipliers: { xpMult: number; ptsMult: number };
+      totals: {
+        startingXp: number;
+        endingXp: number;
+        xpGained: number;
+        startingPoints: number;
+        endingPoints: number;
+        pointsGained: number;
+        starsEarned: number;
+        levelsCompleted: number;
+        totalPublishedLevels: number;
+        worldsCompleted: number;
+        totalWorlds: number;
+      };
+      achievementsUnlocked: Array<{ id: string; title: string; xp: number; points: number }>;
+      worlds: Array<{
+        worldId: string;
+        worldNumber: number;
+        title: string;
+        themeColor: string;
+        unlocked: boolean;
+        lockReasons: string[];
+        worldCompleted: boolean;
+        worldBonusXp: number;
+        worldBonusPts: number;
+        levels: Array<{
+          levelId: string;
+          levelNumber: number;
+          title: string;
+          playMode: string;
+          fenStart: string;
+          aiDifficultyEffective: string;
+          unlocked: boolean;
+          lockReason: string;
+          simulatedOutcome: 'completed' | 'locked' | 'skipped';
+          starsEarned: number;
+          xpEarned: number;
+          pointsEarned: number;
+          winChanceEstimatePct: number;
+        }>;
+      }>;
+    }>('/api/admin/adventure-ops/simulator/journey', { method: 'POST', body: JSON.stringify(payload) }),
+
+  adminAdvOpsHealth: () =>
+    req<{
+      checkedAt: string;
+      overallStatus: 'green' | 'yellow' | 'red';
+      totalErrors: number;
+      totalWarnings: number;
+      totalInfos: number;
+      duplicateRewardsCount: number;
+      worldHealth: Array<{
+        worldId: string;
+        worldNumber: number;
+        title: string;
+        status: 'green' | 'yellow' | 'red';
+        lockedDown: boolean;
+        levelsCount: number;
+        publishedLevelsCount: number;
+        errors: number;
+        warnings: number;
+      }>;
+      issues: Array<{ id: string; severity: string; category: string; targetType: string; targetId: string; targetTitle: string; message: string; suggestion: string }>;
+      lastTestRun: { id: string; totalLevels: number; passedCount: number; warningCount: number; failedCount: number; createdAt: string } | null;
+    }>('/api/admin/adventure-ops/health'),
+
+  adminAdvOpsRunTests: () =>
+    req<{
+      id: string;
+      totalWorlds: number;
+      totalLevels: number;
+      passedCount: number;
+      warningCount: number;
+      failedCount: number;
+      durationMs: number;
+      triggeredBy: string;
+      results: Array<{
+        levelId: string;
+        worldTitle: string;
+        title: string;
+        playMode: string;
+        status: 'pass' | 'warning' | 'fail';
+        checks: Array<{ name: string; ok: boolean; detail: string }>;
+      }>;
+      createdAt: string;
+    }>('/api/admin/adventure-ops/tests/run', { method: 'POST' }),
+
+  adminAdvOpsTestHistory: () =>
+    req<{
+      runs: Array<{ id: string; totalWorlds: number; totalLevels: number; passedCount: number; warningCount: number; failedCount: number; durationMs: number; triggeredBy: string; createdAt: string }>;
+    }>('/api/admin/adventure-ops/tests/history'),
+
+  adminAdvOpsHistory: (entityType?: string) =>
+    req<{
+      history: Array<{
+        id: string;
+        entityType: string;
+        entityId: string;
+        entityTitle: string;
+        action: string;
+        actorName: string;
+        note: string;
+        before: Record<string, unknown> | null;
+        after: Record<string, unknown> | null;
+        createdAt: string;
+      }>;
+    }>(`/api/admin/adventure-ops/history${entityType ? `?entityType=${encodeURIComponent(entityType)}` : ''}`),
+
+  adminAdvOpsRollbackHistory: (id: string) =>
+    req<{ reverted: boolean; entityType: string; entityId: string }>(
+      `/api/admin/adventure-ops/history/${encodeURIComponent(id)}/rollback`,
+      { method: 'POST' }
+    ),
+
+  adminAdvOpsVersions: () =>
+    req<{
+      versions: Array<{
+        id: string;
+        entityType: string;
+        entityId: string;
+        versionNumber: number;
+        label: string;
+        status: string;
+        authorName: string;
+        notes: string;
+        scheduledPublishAt: string | null;
+        publishedAt: string | null;
+        createdAt: string;
+      }>;
+    }>('/api/admin/adventure-ops/versions'),
+
+  adminAdvOpsCreateVersion: (payload: { entityType: 'world' | 'level'; entityId: string; label: string; notes?: string; scheduledPublishAt?: string | null }) =>
+    req<{ id: string; versionNumber: number }>('/api/admin/adventure-ops/versions', { method: 'POST', body: JSON.stringify(payload) }),
+
+  adminAdvOpsPublishVersion: (id: string) =>
+    req<{ ok: boolean; publishedAt: string }>(`/api/admin/adventure-ops/versions/${encodeURIComponent(id)}/publish`, { method: 'POST' }),
+
+  adminAdvOpsBackups: () =>
+    req<{
+      backups: Array<{
+        id: string;
+        label: string;
+        scope: string;
+        checksum: string;
+        sizeBytes: number;
+        verified: boolean;
+        status: string;
+        createdBy: string;
+        createdAt: string;
+      }>;
+    }>('/api/admin/adventure-ops/backups'),
+
+  adminAdvOpsCreateBackup: (payload: { label: string; scope: 'full_config' | 'worlds_only' | 'levels_only' }) =>
+    req<{ backup: { id: string; label: string; checksum: string; sizeBytes: number } }>('/api/admin/adventure-ops/backups', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  adminAdvOpsVerifyBackup: (id: string) =>
+    req<{ backupId: string; label: string; valid: boolean; expectedChecksum: string; computedChecksum: string }>(
+      `/api/admin/adventure-ops/backups/${encodeURIComponent(id)}/verify`,
+      { method: 'POST' }
+    ),
+
+  adminAdvOpsRestoreBackup: (id: string, payload: { restoreTarget: 'config_only' | 'single_world' | 'single_level'; targetId?: string }) =>
+    req<{ restored: boolean; scope: string; untouchedPlayerData: boolean }>(
+      `/api/admin/adventure-ops/backups/${encodeURIComponent(id)}/restore`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
+  adminAdvOpsDependencies: () =>
+    req<{
+      nodes: Array<{
+        id: string;
+        worldNumber: number;
+        title: string;
+        themeColor: string;
+        unlockType: string;
+        isPremium: boolean;
+        isPublished: boolean;
+        isActive: boolean;
+        prereqWorldId: string | null;
+        requiredStars: number;
+        requiredXp: number;
+        pointsCost: number;
+        levelsCount: number;
+        inCycle: boolean;
+      }>;
+      edges: Array<{ from: string; to: string; kind: string; valid: boolean; circular: boolean }>;
+      circularChains: string[][];
+    }>('/api/admin/adventure-ops/dependencies'),
+
+  adminAdvOpsSetWorldDep: (worldId: string, prereqWorldId: string | null) =>
+    req<{ circularChains: string[][] }>(`/api/admin/adventure-ops/dependencies/world/${encodeURIComponent(worldId)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ prereqWorldId }),
+    }),
+
+  adminAdvOpsInspectPlayer: (userId: string, impersonate = false) =>
+    req<{
+      player: { id: string; name: string; email: string; subscription: string; xp: number; pointsBalance: number; totalStars: number; completedLevels: number };
+      readOnlyPreview: true;
+      stuckLevels: Array<{ levelId: string; title: string; failedAttempts: number }>;
+      journey: Array<{
+        worldId: string;
+        worldNumber: number;
+        title: string;
+        unlocked: boolean;
+        lockReasons: string[];
+        completedCount: number;
+        totalCount: number;
+        levels: Array<{ levelId: string; levelNumber: number; title: string; completed: boolean; stars: number; attempts: number; failedAttempts: number; unlocked: boolean; lockReason: string }>;
+      }>;
+      recentAttempts: Array<{ id: string; levelId: string; levelTitle: string; outcome: string; stars: number; hintsUsed: number; durationSec: number; abandoned: boolean; createdAt: string }>;
+    }>(`/api/admin/adventure-ops/inspector/${encodeURIComponent(userId)}${impersonate ? '?impersonate=true' : ''}`),
+
+  adminAdvOpsCalibration: () =>
+    req<{
+      generatedAt: string;
+      flaggedCount: number;
+      items: Array<{
+        levelId: string;
+        worldTitle: string;
+        title: string;
+        assignedDifficulty: string;
+        difficultyRank: string;
+        attempts: number;
+        wins: number;
+        winRatePct: number | null;
+        avgDurationSec: number;
+        avgHintsUsed: number;
+        status: 'aligned' | 'too_hard' | 'too_easy' | 'insufficient_data';
+        recommendation: string;
+      }>;
+    }>('/api/admin/adventure-ops/calibration'),
+
+  adminAdvOpsStuck: () =>
+    req<{
+      thresholds: { minFailedAttempts: number; maxAvgDurationSec: number; minHintsPerAttempt: number; maxAbandonmentRatePct: number };
+      flaggedLevels: Array<{ levelId: string; worldTitle: string; title: string; attempts: number; fails: number; abandonPct: number; avgDurationSec: number; avgHints: number; flags: string[]; suggestion: string }>;
+      stuckPlayers: Array<{ userId: string; playerName: string; levelId: string; levelTitle: string; failedAttempts: number }>;
+    }>('/api/admin/adventure-ops/stuck'),
+
+  adminAdvOpsSaveStuckThresholds: (payload: { minFailedAttempts?: number; maxAvgDurationSec?: number; minHintsPerAttempt?: number; maxAbandonmentRatePct?: number }) =>
+    req<{ thresholds: Record<string, number> }>('/api/admin/adventure-ops/stuck/thresholds', { method: 'PUT', body: JSON.stringify(payload) }),
+
+  adminAdvOpsLive: () =>
+    req<{
+      capturedAt: string;
+      activeSessionsCount: number;
+      worldsActive: Array<{ worldId: string; worldTitle: string; playersNow: number }>;
+      sessions: Array<{ userId: string; playerName: string; worldTitle: string; levelTitle: string; hintsUsed: number; updatedAt: string }>;
+    }>('/api/admin/adventure-ops/live'),
+
+  adminAdvOpsJourneyAnalytics: () =>
+    req<{
+      totalPlayers: number;
+      funnel: Array<{ worldId: string; title: string; entered: number; progressed: number; completedRatePct: number; abandonRatePct: number; levelsCount: number }>;
+    }>('/api/admin/adventure-ops/journey-analytics'),
+
+  adminAdvOpsEconomy: () =>
+    req<{
+      totalXpEarned: number;
+      totalPointsIssued: number;
+      totalPointsSpent: number;
+      netPointsBalanceImpact: number;
+      compensationsCount: number;
+      duplicateAlerts: Array<{ user_id: string; reference_key: string; c: number }>;
+      byWorld: Array<{ worldId: string; title: string; levelsCount: number; potentialXp: number; potentialPoints: number; completions: number }>;
+      recentCompensations: Array<{ id: string; userId: string; playerName: string; xpDelta: number; pointsDelta: number; reason: string; referenceIssue: string; issuedBy: string; createdAt: string }>;
+    }>('/api/admin/adventure-ops/economy'),
+
+  adminAdvOpsCompensate: (payload: { userId: string; xpDelta: number; pointsDelta: number; reason: string; referenceIssue?: string }) =>
+    req<{ id: string; playerName: string }>('/api/admin/adventure-ops/compensations', { method: 'POST', body: JSON.stringify(payload) }),
+
+  adminAdvOpsExperiments: () =>
+    req<{
+      experiments: Array<{
+        id: string;
+        name: string;
+        targetType: string;
+        targetId: string;
+        metric: string;
+        status: string;
+        variantALabel: string;
+        variantBLabel: string;
+        winner: string | null;
+        notes: string;
+        createdBy: string;
+        createdAt: string;
+      }>;
+    }>('/api/admin/adventure-ops/experiments'),
+
+  adminAdvOpsCreateExperiment: (payload: { name: string; targetType: 'level' | 'world' | 'global'; targetId?: string; metric: 'completion_rate' | 'avg_stars' | 'retention' | 'avg_duration'; variantALabel: string; variantBLabel: string; notes?: string }) =>
+    req<{ id: string }>('/api/admin/adventure-ops/experiments', { method: 'POST', body: JSON.stringify(payload) }),
+
+  adminAdvOpsUpdateExperiment: (id: string, payload: { status?: 'draft' | 'running' | 'paused' | 'completed' | 'archived'; winner?: 'A' | 'B' | 'tie' | null }) =>
+    req<{ ok: boolean }>(`/api/admin/adventure-ops/experiments/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+
+  adminAdvOpsToggles: () => req<{ toggles: Record<string, boolean> }>('/api/admin/adventure-ops/toggles'),
+  adminAdvOpsSaveToggles: (payload: Record<string, boolean>) =>
+    req<{ toggles: Record<string, boolean> }>('/api/admin/adventure-ops/toggles', { method: 'PUT', body: JSON.stringify(payload) }),
+
+  adminAdvOpsLockdowns: () =>
+    req<{
+      lockdowns: Array<{ id: string; scope: string; targetId: string; targetTitle: string; reason: string; active: boolean; lockedBy: string; createdAt: string }>;
+    }>('/api/admin/adventure-ops/lockdowns'),
+
+  adminAdvOpsCreateLockdown: (payload: { scope: 'all' | 'world' | 'level' | 'events'; targetId: string; targetTitle: string; reason: string }) =>
+    req<{ id: string }>('/api/admin/adventure-ops/lockdowns', { method: 'POST', body: JSON.stringify(payload) }),
+
+  adminAdvOpsLiftLockdown: (id: string) =>
+    req<{ ok: boolean }>(`/api/admin/adventure-ops/lockdowns/${encodeURIComponent(id)}/lift`, { method: 'POST' }),
+
+  adminAdvOpsApprovals: () =>
+    req<{
+      approvals: Array<{ id: string; actionType: string; targetLabel: string; summary: string; status: string; requestedBy: string; reviewedBy: string | null; reviewNote: string; createdAt: string }>;
+    }>('/api/admin/adventure-ops/approvals'),
+
+  adminAdvOpsCreateApproval: (payload: { actionType: string; targetLabel: string; summary: string }) =>
+    req<{ id: string }>('/api/admin/adventure-ops/approvals', { method: 'POST', body: JSON.stringify(payload) }),
+
+  adminAdvOpsDecideApproval: (id: string, payload: { decision: 'approved' | 'rejected'; reviewNote?: string }) =>
+    req<{ ok: boolean }>(`/api/admin/adventure-ops/approvals/${encodeURIComponent(id)}/decide`, { method: 'POST', body: JSON.stringify(payload) }),
+
+  adminAdvOpsPermissions: () =>
+    req<{
+      roles: Array<{
+        id: string;
+        name: string;
+        description: string;
+        isSystem: boolean;
+        wildcard: boolean;
+        adventurePermissions: { view: boolean; edit: boolean; manage: boolean; admin: boolean };
+      }>;
+    }>('/api/admin/adventure-ops/permissions'),
+
+  adminAdvOpsUpdatePermission: (roleId: string, payload: { view: boolean; edit: boolean; manage: boolean; admin: boolean }) =>
+    req<{ ok: boolean }>(`/api/admin/adventure-ops/permissions/${encodeURIComponent(roleId)}`, { method: 'PUT', body: JSON.stringify(payload) }),
+
+  adminAdvOpsAutomations: () =>
+    req<{
+      tasks: Array<{ id: string; name: string; taskType: string; scheduleCron: string; enabled: boolean; lastRunAt: string | null; lastStatus: string | null }>;
+      logs: Array<{ id: string; taskName: string; status: string; summary: string; durationMs: number; triggeredBy: string; createdAt: string }>;
+    }>('/api/admin/adventure-ops/automations'),
+
+  adminAdvOpsRunAutomation: (id: string) =>
+    req<{ automationId: string; status: string; summary: string; durationMs: number }>(`/api/admin/adventure-ops/automations/${encodeURIComponent(id)}/run`, { method: 'POST' }),
+
+  adminAdvOpsToggleAutomation: (id: string, enabled: boolean) =>
+    req<{ ok: boolean }>(`/api/admin/adventure-ops/automations/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ enabled }) }),
+
+  // Storage Audit & Management
+  adminStorageAudit: () =>
+    req<{
+      scannedAt: string;
+      config: {
+        budgetBytes: number;
+        warningThresholds: number[];
+        externalGcsBytes: number | null;
+        externalArtifactRegistryBytes: number | null;
+        externalVersionedBytes: number | null;
+        externalSoftDeletedBytes: number | null;
+        externalLastUpdatedAt: string | null;
+        maxUploadBytes: number;
+        deduplicateUploads: boolean;
+        defaultUploadVisibility: 'private' | 'public-read';
+        updatedAt: string;
+      };
+      infrastructure: {
+        firebaseProjectId: string | null;
+        firestoreDatabaseId: string | null;
+        declaredStorageBucket: string | null;
+        appUsesGcsSdk: boolean;
+        primaryBackendDb: string;
+        cloudSyncDb: string;
+        externalMetricsConnected: boolean;
+        note: string;
+      };
+      totals: {
+        totalWorkspaceBytes: number;
+        totalSourceBytes: number;
+        totalDistBytes: number;
+        mediaBytes: number;
+        sqliteBytes: number;
+        unreferencedBytes: number;
+        oversizedBytes: number;
+        duplicateBytes: number;
+        duplicateGroupsCount: number;
+        objectCount: number;
+        sourceObjectCount: number;
+        base64InDbBytes: number;
+        visualAssetsCount: number;
+        dbBackupsCount: number;
+        dbBackupsBytes: number;
+        adventureBackupsCount: number;
+        adventureBackupsBytes: number;
+        duplicateAnalyzedGames: number;
+        measuredForBudgetBytes: number;
+        budgetPct: number;
+        activeThreshold: number | null;
+      };
+      usageByCategory: Array<{ category: string; bytes: number; count: number }>;
+      largestFiles: Array<{
+        path: string;
+        sizeBytes: number;
+        category: string;
+        mimeGuess: string;
+        sha256: string;
+        modifiedAt: string;
+        scope: string;
+        referenced: boolean;
+        reviewFlag: 'none' | 'unreferenced' | 'oversized' | 'duplicate' | 'build_copy';
+        recommendation: string;
+      }>;
+      reviewCandidates: Array<{
+        path: string;
+        sizeBytes: number;
+        category: string;
+        reviewFlag: 'none' | 'unreferenced' | 'oversized' | 'duplicate' | 'build_copy';
+        recommendation: string;
+      }>;
+      duplicateGroups: Array<{ sha256: string; sizeBytes: number; paths: string[]; wastedBytes: number }>;
+      sqliteTables: Array<{ table: string; rows: number; bytes: number; category: string }>;
+      recentUploads: Array<{
+        id: string;
+        canonicalPath: string;
+        folder: string;
+        originalName: string;
+        mimeType: string;
+        sizeBytes: number;
+        sha256: string;
+        visibility: 'private' | 'public-read';
+        sourceFeature: string;
+        storageBackend: 'sqlite_temp' | 'gcs';
+        uploadedBy: string;
+        createdAt: string;
+      }>;
+      canonicalFolders: Array<{
+        folder: string;
+        purpose: string;
+        visibility: string;
+        cacheControl: string;
+        lifecyclePolicy: string;
+        allowedTypes: string;
+        maxSizeMb: number;
+      }>;
+      recommendations: Array<{
+        id: string;
+        priority: 'high' | 'medium' | 'low';
+        category: string;
+        title: string;
+        detail: string;
+        estimatedSavingsBytes: number;
+        safeAction: string;
+        requiresApproval: boolean;
+      }>;
+      snapshots: Array<{
+        id: string;
+        totalWorkspaceBytes: number;
+        sqliteBytes: number;
+        mediaBytes: number;
+        unreferencedBytes: number;
+        duplicateBytes: number;
+        externalGcsBytes: number | null;
+        objectCount: number;
+        actorName: string;
+        createdAt: string;
+      }>;
+      gcloudCommands: {
+        listBuckets: string;
+        measureUsage: string;
+        findAllBucketSizes: string;
+        inspectArtifactRegistry: string;
+        lifecycleJson: string;
+        artifactCleanupPolicyJson: string;
+      };
+    }>('/api/admin/storage/audit'),
+
+  adminStorageSaveConfig: (payload: {
+    budgetBytes?: number;
+    warningThresholds?: number[];
+    externalGcsBytes?: number | null;
+    externalArtifactRegistryBytes?: number | null;
+    externalVersionedBytes?: number | null;
+    externalSoftDeletedBytes?: number | null;
+    maxUploadBytes?: number;
+    deduplicateUploads?: boolean;
+    defaultUploadVisibility?: 'private' | 'public-read';
+  }) => req<{ ok: boolean }>('/api/admin/storage/config', { method: 'PUT', body: JSON.stringify(payload) }),
+
+  adminStorageRecordSnapshot: () =>
+    req<{ snapshot: { id: string; createdAt: string } }>('/api/admin/storage/snapshots', { method: 'POST' }),
+
+  adminStorageExportReportUrl: () => '/api/admin/storage/export-report',
+
+  adminPerformanceMetrics: () =>
+    req<PerformanceDashboardData>('/api/admin/performance/metrics'),
 };
 
+export interface PerformanceDashboardData {
+  uptimeSec: number;
+  serverBootTimeIso: string;
+  coldStartCompleted: boolean;
+  memoryUsage: {
+    rssMb: number;
+    heapUsedMb: number;
+    heapTotalMb: number;
+  };
+  coreWebVitalsTargets: Array<{
+    metric: string;
+    target: string;
+    status: 'optimal' | 'acceptable' | 'needs_improvement';
+    currentScore: string;
+    tip: string;
+  }>;
+  apiStats: {
+    sampledRequests: number;
+    avgLatencyMs: number;
+    p95LatencyMs: number;
+    slowestEndpoints: Array<{
+      path: string;
+      calls: number;
+      avgMs: number;
+      maxMs: number;
+    }>;
+  };
+  chunks: Array<{
+    name: string;
+    sizeBytes: number;
+    sizeKb: number;
+  }>;
+  cachingPolicies: Array<{
+    path: string;
+    policy: string;
+    purpose: string;
+  }>;
+}
+
 export const api = academyApi;
+
 
 

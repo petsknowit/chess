@@ -47,6 +47,8 @@ export const ChessPieceIcon: React.FC<PieceProps> = ({
       <img
         src={customArtUrl}
         alt={`${color === 'w' ? 'White' : 'Black'} ${type}`}
+        loading="lazy"
+        decoding="async"
         referrerPolicy="no-referrer"
         draggable={false}
         onError={() => setImgFailed(true)}

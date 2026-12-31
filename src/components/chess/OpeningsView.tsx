@@ -1162,6 +1162,10 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
           <TutorialsSection
             boardTheme={user.preferences.boardTheme}
             pieceStyle={user.preferences.pieceStyle}
+            userId={user.id}
+            isAdmin={user.role === 'admin'}
+            soundEnabled={user.preferences.soundEnabled}
+            preferences={user.preferences}
             onPointsUpdated={(summary, msg) => onPointsUpdated?.(summary, msg)}
           />
         ) : (

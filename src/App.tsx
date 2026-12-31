@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Award,
   BarChart3,
@@ -32,26 +32,12 @@ import { signOutFirebaseClient } from './lib/firebaseClient.ts';
 import { getRankForXp, playChessSound } from './chess/ranks.ts';
 import type { AcademyUser, Opening, OpeningContinuation, PointsSummary, TrainingPlatformConfig } from './chess/types.ts';
 import { DashboardView } from './components/chess/DashboardView.tsx';
-import { OpeningsView } from './components/chess/OpeningsView.tsx';
-import { PlaySimView } from './components/chess/PlaySimView.tsx';
-import { TrainerView } from './components/chess/TrainerView.tsx';
-import { ExplorerView } from './components/chess/ExplorerView.tsx';
-import { CompeteView } from './components/chess/CompeteView.tsx';
-import { StatsView } from './components/chess/StatsView.tsx';
-import { AdminView } from './components/chess/AdminView.tsx';
-import { ProfileSettingsView } from './components/chess/ProfileSettingsView.tsx';
-import { RoomsView } from './components/chess/RoomsView.tsx';
 import { AuthGate } from './components/chess/AuthGate.tsx';
 import { OnboardingFlow } from './components/chess/OnboardingFlow.tsx';
-import { BeginnerAcademyView } from './components/chess/BeginnerAcademyView.tsx';
 import { CheckoutScreen } from './components/chess/CheckoutScreen.tsx';
 import { FeatureUnlockProvider } from './context/FeatureUnlockContext.tsx';
 import { AppearanceProvider, useAppearance } from './context/AppearanceContext.tsx';
 import { AppearanceThemeModal } from './components/chess/AppearanceSelector.tsx';
-import { LearningHubView } from './components/chess/LearningHubView.tsx';
-import { CoachAnalyzerView, type CoachSubTab, type PendingAnalyzePayload } from './components/chess/CoachAnalyzerView.tsx';
-import { AdventureView } from './components/chess/AdventureView.tsx';
-import { CustomizationView } from './components/chess/CustomizationView.tsx';
 import { parseInitialRoute, updateClientSeo } from './lib/seoClient.ts';
 import {
   FREE_GUEST_OPENING_LIMIT,
@@ -65,6 +51,94 @@ import {
 } from './chess/guestState.ts';
 import { waitForFirebaseAuthUser } from './lib/firebaseClient.ts';
 import { loadCloudProgress, saveCloudUserProfile, saveCloudAdventureLevels } from './lib/firestoreSync.ts';
+
+import type { CoachSubTab, PendingAnalyzePayload } from './components/chess/CoachAnalyzerView.tsx';
+
+const OpeningsView = lazy(() => import('./components/chess/OpeningsView.tsx').then((m) => ({ default: m.OpeningsView })));
+const PlaySimView = lazy(() => import('./components/chess/PlaySimView.tsx').then((m) => ({ default: m.PlaySimView })));
+const TrainerView = lazy(() => import('./components/chess/TrainerView.tsx').then((m) => ({ default: m.TrainerView })));
+const ExplorerView = lazy(() => import('./components/chess/ExplorerView.tsx').then((m) => ({ default: m.ExplorerView })));
+const CompeteView = lazy(() => import('./components/chess/CompeteView.tsx').then((m) => ({ default: m.CompeteView })));
+const StatsView = lazy(() => import('./components/chess/StatsView.tsx').then((m) => ({ default: m.StatsView })));
+const AdminView = lazy(() => import('./components/chess/AdminView.tsx').then((m) => ({ default: m.AdminView })));
+const ProfileSettingsView = lazy(() => import('./components/chess/ProfileSettingsView.tsx').then((m) => ({ default: m.ProfileSettingsView })));
+const RoomsView = lazy(() => import('./components/chess/RoomsView.tsx').then((m) => ({ default: m.RoomsView })));
+const BeginnerAcademyView = lazy(() => import('./components/chess/BeginnerAcademyView.tsx').then((m) => ({ default: m.BeginnerAcademyView })));
+const LearningHubView = lazy(() => import('./components/chess/LearningHubView.tsx').then((m) => ({ default: m.LearningHubView })));
+const CoachAnalyzerView = lazy(() => import('./components/chess/CoachAnalyzerView.tsx').then((m) => ({ default: m.CoachAnalyzerView })));
+const AdventureView = lazy(() => import('./components/chess/AdventureView.tsx').then((m) => ({ default: m.AdventureView })));
+const CustomizationView = lazy(() => import('./components/chess/CustomizationView.tsx').then((m) => ({ default: m.CustomizationView })));
+
+function FeatureSuspenseFallback({ tab }: { tab?: NavTab }) {
+  if (tab === 'admin') {
+    return (
+      <div className="w-full space-y-4 animate-pulse">
+        <div className="flex items-center justify-between rounded-2xl border border-slate-200/80 bg-white/70 p-6 shadow-sm dark:border-slate-800 dark:bg-[#182235]/60">
+          <div className="space-y-2">
+            <div className="h-6 w-48 rounded-lg bg-slate-200 dark:bg-slate-700" />
+            <div className="h-4 w-72 rounded-md bg-slate-100 dark:bg-slate-800" />
+          </div>
+          <div className="h-10 w-28 rounded-xl bg-slate-200 dark:bg-slate-700" />
+        </div>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
+          {[1, 2, 3, 4].map((i) => (
+            <div key={i} className="h-24 rounded-2xl border border-slate-200/80 bg-white/70 p-4 dark:border-slate-800 dark:bg-[#182235]/60" />
+          ))}
+        </div>
+        <div className="h-96 rounded-2xl border border-slate-200/80 bg-white/70 p-6 dark:border-slate-800 dark:bg-[#182235]/60" />
+      </div>
+    );
+  }
+
+  if (tab === 'play' || tab === 'openings' || tab === 'train' || tab === 'coach' || tab === 'adventure') {
+    return (
+      <div className="w-full space-y-4 animate-pulse">
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+          {/* Simulated 8x8 Chessboard */}
+          <div className="lg:col-span-7 flex flex-col items-center">
+            <div className="w-full max-w-[520px] aspect-square rounded-2xl border border-slate-200/80 bg-slate-100 p-2 shadow-sm dark:border-slate-800 dark:bg-[#182235]/60">
+              <div className="grid grid-cols-8 grid-rows-8 h-full w-full rounded-xl overflow-hidden">
+                {Array.from({ length: 64 }).map((_, i) => {
+                  const row = Math.floor(i / 8);
+                  const col = i % 8;
+                  const isDark = (row + col) % 2 === 1;
+                  return (
+                    <div
+                      key={i}
+                      className={isDark ? 'bg-emerald-800/20 dark:bg-emerald-950/40' : 'bg-slate-200/50 dark:bg-slate-800/40'}
+                    />
+                  );
+                })}
+              </div>
+            </div>
+            <div className="mt-3 h-8 w-64 rounded-full bg-slate-200 dark:bg-slate-800" />
+          </div>
+          {/* Side Panel Controls & Move List */}
+          <div className="lg:col-span-5 space-y-4">
+            <div className="h-32 rounded-2xl border border-slate-200/80 bg-white/70 p-4 dark:border-slate-800 dark:bg-[#182235]/60" />
+            <div className="h-64 rounded-2xl border border-slate-200/80 bg-white/70 p-4 dark:border-slate-800 dark:bg-[#182235]/60" />
+            <div className="flex gap-2">
+              <div className="h-10 flex-1 rounded-xl bg-slate-200 dark:bg-slate-800" />
+              <div className="h-10 flex-1 rounded-xl bg-slate-200 dark:bg-slate-800" />
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Cards / Dashboard fallback
+  return (
+    <div className="w-full space-y-6 animate-pulse">
+      <div className="h-36 rounded-2xl border border-slate-200/80 bg-white/70 p-6 dark:border-slate-800 dark:bg-[#182235]/60" />
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        {[1, 2, 3, 4, 5, 6].map((i) => (
+          <div key={i} className="h-44 rounded-2xl border border-slate-200/80 bg-white/70 p-5 dark:border-slate-800 dark:bg-[#182235]/60" />
+        ))}
+      </div>
+    </div>
+  );
+}
 
 type NavTab =
   | 'dashboard'
@@ -958,234 +1032,236 @@ export default function App() {
 
       {/* Main Content */}
       <main className="mx-auto max-w-7xl px-3 py-4 sm:px-6 sm:py-6">
-        {activeTab === 'dashboard' && (
-          <DashboardView
-            user={user}
-            openings={openings}
-            onNavigate={navigate}
-            onOpenCoach={(sub) => {
-              setCoachSubTab(sub);
-              navigate('coach');
-            }}
-          />
-        )}
-        {activeTab === 'hub' && (
-          <LearningHubView
-            user={user}
-            isGuest={isGuest}
-            onNavigate={(tab, opId) => navigate(tab, opId)}
-            onRequireAuth={(reason) => setAuthModalReason(reason)}
-            onOpenCheckout={() => {
-              if (isGuest) {
-                setAuthModalReason('Sign in with Google, iCloud, or email before upgrading to Gambit Pro.');
-                return;
+        <Suspense fallback={<FeatureSuspenseFallback tab={activeTab} />}>
+          {activeTab === 'dashboard' && (
+            <DashboardView
+              user={user}
+              openings={openings}
+              onNavigate={navigate}
+              onOpenCoach={(sub) => {
+                setCoachSubTab(sub);
+                navigate('coach');
+              }}
+            />
+          )}
+          {activeTab === 'hub' && (
+            <LearningHubView
+              user={user}
+              isGuest={isGuest}
+              onNavigate={(tab, opId) => navigate(tab, opId)}
+              onRequireAuth={(reason) => setAuthModalReason(reason)}
+              onOpenCheckout={() => {
+                if (isGuest) {
+                  setAuthModalReason('Sign in with Google, iCloud, or email before upgrading to Gambit Pro.');
+                  return;
+                }
+                setCheckoutPlan('annual');
+              }}
+              onPointsChanged={(_balance, xp) => {
+                if (typeof xp === 'number') {
+                  setUser((prev) => (prev ? { ...prev, xp } : prev));
+                }
+                void refreshPoints();
+              }}
+            />
+          )}
+          {activeTab === 'adventure' && (
+            <AdventureView
+              user={user}
+              isGuest={isGuest}
+              onRequireAuth={(reason) => setAuthModalReason(reason)}
+              onOpenCheckout={() => {
+                if (isGuest) {
+                  setAuthModalReason('Sign in with Google, iCloud, or email before upgrading to Gambit Pro.');
+                  return;
+                }
+                setCheckoutPlan('annual');
+              }}
+              onPointsUpdated={(_newBal) => void refreshPoints()}
+              onUserProgressUpdated={() => {
+                void refreshPoints();
+                if (!isGuest) {
+                  void academyApi.restoreSession().then((res) => {
+                    if (res.authenticated && res.user) setUser(res.user);
+                  }).catch(() => undefined);
+                }
+              }}
+              onToast={(msg) => {
+                setPointsToast(msg);
+                window.setTimeout(() => setPointsToast(null), 3500);
+              }}
+            />
+          )}
+          {activeTab === 'customization' && (
+            <CustomizationView
+              user={user}
+              isGuest={isGuest}
+              onRequireAuth={(reason) => setAuthModalReason(reason)}
+              onOpenCheckout={() => {
+                if (isGuest) {
+                  setAuthModalReason('Sign in with Google, iCloud, or email before upgrading to Gambit Pro.');
+                  return;
+                }
+                setCheckoutPlan('annual');
+              }}
+              onPointsUpdated={(_newBal) => void refreshPoints()}
+              onToast={(msg) => {
+                setPointsToast(msg);
+                window.setTimeout(() => setPointsToast(null), 3500);
+              }}
+            />
+          )}
+          {activeTab === 'coach' && (
+            <CoachAnalyzerView
+              user={user}
+              isGuest={isGuest}
+              initialSubTab={coachSubTab}
+              pendingAnalyze={pendingAnalyze}
+              onClearPendingAnalyze={() => setPendingAnalyze(null)}
+              onNavigate={(tab, opId) => navigate(tab, opId)}
+              onRequireAuth={(reason) => setAuthModalReason(reason)}
+              onOpenCheckout={() => {
+                if (isGuest) {
+                  setAuthModalReason('Sign in with Google, iCloud, or email before upgrading to Gambit Pro.');
+                  return;
+                }
+                setCheckoutPlan('annual');
+              }}
+              onPointsChanged={(_balance, xp) => {
+                if (typeof xp === 'number') {
+                  setUser((prev) => (prev ? { ...prev, xp } : prev));
+                }
+                void refreshPoints();
+              }}
+            />
+          )}
+          {activeTab === 'learn' && (
+            <BeginnerAcademyView
+              user={user}
+              onUpdateOnboarding={(nextOnboarding, xpGain = 0) =>
+                handleUpdateUser((prev) => ({ ...prev, onboarding: nextOnboarding }), xpGain)
               }
-              setCheckoutPlan('annual');
-            }}
-            onPointsChanged={(_balance, xp) => {
-              if (typeof xp === 'number') {
-                setUser((prev) => (prev ? { ...prev, xp } : prev));
-              }
-              void refreshPoints();
-            }}
-          />
-        )}
-        {activeTab === 'adventure' && (
-          <AdventureView
-            user={user}
-            isGuest={isGuest}
-            onRequireAuth={(reason) => setAuthModalReason(reason)}
-            onOpenCheckout={() => {
-              if (isGuest) {
-                setAuthModalReason('Sign in with Google, iCloud, or email before upgrading to Gambit Pro.');
-                return;
-              }
-              setCheckoutPlan('annual');
-            }}
-            onPointsUpdated={(_newBal) => void refreshPoints()}
-            onUserProgressUpdated={() => {
-              void refreshPoints();
-              if (!isGuest) {
-                void academyApi.restoreSession().then((res) => {
-                  if (res.authenticated && res.user) setUser(res.user);
-                }).catch(() => undefined);
-              }
-            }}
-            onToast={(msg) => {
-              setPointsToast(msg);
-              window.setTimeout(() => setPointsToast(null), 3500);
-            }}
-          />
-        )}
-        {activeTab === 'customization' && (
-          <CustomizationView
-            user={user}
-            isGuest={isGuest}
-            onRequireAuth={(reason) => setAuthModalReason(reason)}
-            onOpenCheckout={() => {
-              if (isGuest) {
-                setAuthModalReason('Sign in with Google, iCloud, or email before upgrading to Gambit Pro.');
-                return;
-              }
-              setCheckoutPlan('annual');
-            }}
-            onPointsUpdated={(_newBal) => void refreshPoints()}
-            onToast={(msg) => {
-              setPointsToast(msg);
-              window.setTimeout(() => setPointsToast(null), 3500);
-            }}
-          />
-        )}
-        {activeTab === 'coach' && (
-          <CoachAnalyzerView
-            user={user}
-            isGuest={isGuest}
-            initialSubTab={coachSubTab}
-            pendingAnalyze={pendingAnalyze}
-            onClearPendingAnalyze={() => setPendingAnalyze(null)}
-            onNavigate={(tab, opId) => navigate(tab, opId)}
-            onRequireAuth={(reason) => setAuthModalReason(reason)}
-            onOpenCheckout={() => {
-              if (isGuest) {
-                setAuthModalReason('Sign in with Google, iCloud, or email before upgrading to Gambit Pro.');
-                return;
-              }
-              setCheckoutPlan('annual');
-            }}
-            onPointsChanged={(_balance, xp) => {
-              if (typeof xp === 'number') {
-                setUser((prev) => (prev ? { ...prev, xp } : prev));
-              }
-              void refreshPoints();
-            }}
-          />
-        )}
-        {activeTab === 'learn' && (
-          <BeginnerAcademyView
-            user={user}
-            onUpdateOnboarding={(nextOnboarding, xpGain = 0) =>
-              handleUpdateUser((prev) => ({ ...prev, onboarding: nextOnboarding }), xpGain)
-            }
-            onRetakeAssessment={() => setShowRetakeOnboarding(true)}
-            onNavigate={navigate}
-            onEarnPoints={(ruleId, refKey, desc) => void handleEarnPoints(ruleId, refKey, desc)}
-          />
-        )}
-        {activeTab === 'openings' && (
-          <OpeningsView
-            user={user}
-            openings={openings}
-            initialOpeningId={selectedOpeningId}
-            pointsSummary={pointsSummary}
-            isGuest={isGuest}
-            guestCompletedIds={guestCompletedIds}
-            guestLimit={FREE_GUEST_OPENING_LIMIT}
-            continuationEnabled={siteConfig?.trainingConfig?.openingContinuationEnabled ?? true}
-            onContinuePlaying={(ctx) => {
-              setPendingContinuation(ctx);
-              navigate('play');
-            }}
-            onRequireAuth={(reason) => setAuthModalReason(reason)}
-            onPointsUpdated={handlePointsUpdated}
-            onEarnPoints={(ruleId, refKey, desc) => void handleEarnPoints(ruleId, refKey, desc)}
-            onUpdateUser={handleUpdateUser}
-            onOpenSettings={() => navigate('settings')}
-            onOpenCheckout={(plan = 'annual') => {
-              if (isGuest) {
-                setAuthModalReason('Sign in with Google, iCloud, or email before upgrading to Gambit Pro.');
-                return;
-              }
-              setCheckoutPlan(plan);
-            }}
-          />
-        )}
-        {activeTab === 'play' && (
-          <PlaySimView
-            user={user}
-            openings={openings}
-            initialContinuation={pendingContinuation}
-            onClearContinuation={() => setPendingContinuation(null)}
-            onNavigate={navigate}
-            onOpenDeepAnalyzer={(payload) => {
-              setPendingAnalyze(payload);
-              setCoachSubTab('analyzer');
-              navigate('coach');
-            }}
-            trainingConfig={siteConfig?.trainingConfig}
-            onUpdateUser={handleUpdateUser}
-          />
-        )}
-        {activeTab === 'rooms' && (
-          <RoomsView
-            user={user}
-            initialRoomCode={initialRoomCode}
-            onClearInitialRoomCode={() => setInitialRoomCode(null)}
-            onUpdateUser={handleUpdateUser}
-            onReplaceUser={(nextUser) => setUser(nextUser)}
-          />
-        )}
-        {activeTab === 'train' && (
-          <TrainerView
-            user={user}
-            openings={openings}
-            trainingConfig={siteConfig?.trainingConfig}
-            onUpdateUser={handleUpdateUser}
-            onOpenOpening={(id) => navigate('openings', id)}
-          />
-        )}
-        {activeTab === 'explorer' && (
-          <ExplorerView
-            user={user}
-            openings={openings}
-            onOpenOpening={(id) => navigate('openings', id)}
-          />
-        )}
-        {activeTab === 'compete' && (
-          <CompeteView
-            user={user}
-            openings={openings}
-            isGuest={isGuest}
-            onRequireAuth={(reason) => setAuthModalReason(reason)}
-            onOpenCheckout={() => {
-              if (isGuest) {
-                setAuthModalReason('Sign in with Google, iCloud, or email before upgrading to Gambit Pro.');
-                return;
-              }
-              setCheckoutPlan('annual');
-            }}
-            onPointsUpdated={() => void refreshPoints()}
-            onToast={(msg) => {
-              setPointsToast(msg);
-              window.setTimeout(() => setPointsToast(null), 3500);
-            }}
-          />
-        )}
-        {activeTab === 'stats' && (
-          <StatsView
-            user={user}
-            openings={openings}
-            onReplaceUser={(nextUser) => setUser(nextUser)}
-            onOpenWeeklyReport={() => {
-              setCoachSubTab('reports');
-              navigate('coach');
-            }}
-          />
-        )}
-        {activeTab === 'settings' && (
-          <ProfileSettingsView
-            user={user}
-            onUpdateUser={(updater) => handleUpdateUser(updater)}
-            onReplaceUser={(nextUser) => setUser(nextUser)}
-            onOpenCheckout={(plan) => {
-              if (isGuest) {
-                setAuthModalReason('Sign in with Google, iCloud, or email before upgrading to Gambit Pro.');
-                return;
-              }
-              setCheckoutPlan(plan);
-            }}
-            onSignOut={handleSignOut}
-          />
-        )}
+              onRetakeAssessment={() => setShowRetakeOnboarding(true)}
+              onNavigate={navigate}
+              onEarnPoints={(ruleId, refKey, desc) => void handleEarnPoints(ruleId, refKey, desc)}
+            />
+          )}
+          {activeTab === 'openings' && (
+            <OpeningsView
+              user={user}
+              openings={openings}
+              initialOpeningId={selectedOpeningId}
+              pointsSummary={pointsSummary}
+              isGuest={isGuest}
+              guestCompletedIds={guestCompletedIds}
+              guestLimit={FREE_GUEST_OPENING_LIMIT}
+              continuationEnabled={siteConfig?.trainingConfig?.openingContinuationEnabled ?? true}
+              onContinuePlaying={(ctx) => {
+                setPendingContinuation(ctx);
+                navigate('play');
+              }}
+              onRequireAuth={(reason) => setAuthModalReason(reason)}
+              onPointsUpdated={handlePointsUpdated}
+              onEarnPoints={(ruleId, refKey, desc) => void handleEarnPoints(ruleId, refKey, desc)}
+              onUpdateUser={handleUpdateUser}
+              onOpenSettings={() => navigate('settings')}
+              onOpenCheckout={(plan = 'annual') => {
+                if (isGuest) {
+                  setAuthModalReason('Sign in with Google, iCloud, or email before upgrading to Gambit Pro.');
+                  return;
+                }
+                setCheckoutPlan(plan);
+              }}
+            />
+          )}
+          {activeTab === 'play' && (
+            <PlaySimView
+              user={user}
+              openings={openings}
+              initialContinuation={pendingContinuation}
+              onClearContinuation={() => setPendingContinuation(null)}
+              onNavigate={navigate}
+              onOpenDeepAnalyzer={(payload) => {
+                setPendingAnalyze(payload);
+                setCoachSubTab('analyzer');
+                navigate('coach');
+              }}
+              trainingConfig={siteConfig?.trainingConfig}
+              onUpdateUser={handleUpdateUser}
+            />
+          )}
+          {activeTab === 'rooms' && (
+            <RoomsView
+              user={user}
+              initialRoomCode={initialRoomCode}
+              onClearInitialRoomCode={() => setInitialRoomCode(null)}
+              onUpdateUser={handleUpdateUser}
+              onReplaceUser={(nextUser) => setUser(nextUser)}
+            />
+          )}
+          {activeTab === 'train' && (
+            <TrainerView
+              user={user}
+              openings={openings}
+              trainingConfig={siteConfig?.trainingConfig}
+              onUpdateUser={handleUpdateUser}
+              onOpenOpening={(id) => navigate('openings', id)}
+            />
+          )}
+          {activeTab === 'explorer' && (
+            <ExplorerView
+              user={user}
+              openings={openings}
+              onOpenOpening={(id) => navigate('openings', id)}
+            />
+          )}
+          {activeTab === 'compete' && (
+            <CompeteView
+              user={user}
+              openings={openings}
+              isGuest={isGuest}
+              onRequireAuth={(reason) => setAuthModalReason(reason)}
+              onOpenCheckout={() => {
+                if (isGuest) {
+                  setAuthModalReason('Sign in with Google, iCloud, or email before upgrading to Gambit Pro.');
+                  return;
+                }
+                setCheckoutPlan('annual');
+              }}
+              onPointsUpdated={() => void refreshPoints()}
+              onToast={(msg) => {
+                setPointsToast(msg);
+                window.setTimeout(() => setPointsToast(null), 3500);
+              }}
+            />
+          )}
+          {activeTab === 'stats' && (
+            <StatsView
+              user={user}
+              openings={openings}
+              onReplaceUser={(nextUser) => setUser(nextUser)}
+              onOpenWeeklyReport={() => {
+                setCoachSubTab('reports');
+                navigate('coach');
+              }}
+            />
+          )}
+          {activeTab === 'settings' && (
+            <ProfileSettingsView
+              user={user}
+              onUpdateUser={(updater) => handleUpdateUser(updater)}
+              onReplaceUser={(nextUser) => setUser(nextUser)}
+              onOpenCheckout={(plan) => {
+                if (isGuest) {
+                  setAuthModalReason('Sign in with Google, iCloud, or email before upgrading to Gambit Pro.');
+                  return;
+                }
+                setCheckoutPlan(plan);
+              }}
+              onSignOut={handleSignOut}
+            />
+          )}
+        </Suspense>
       </main>
 
       {checkoutPlan && (

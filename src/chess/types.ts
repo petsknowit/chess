@@ -1009,5 +1009,261 @@ export interface EndgameStarRules {
   threeStarMinAccuracy: number;
 }
 
+export interface SovereignAnalysisTierFeatures {
+  moveByMove: boolean;
+  positionInsights: boolean;
+  recommendedMoves: boolean;
+  keyMoments: boolean;
+  teachMe: boolean;
+}
+
+export interface SovereignAnalysisConfig {
+  enabled: boolean;
+  analysisDepth: number; // 1-4
+  engineStrength: EndgameAiDifficulty;
+  recommendedMovesCount: number; // 1-5
+  freeDailyLimit: number; // 0 = blocked unless pro/admin
+  unlimitedForPro: boolean;
+  premiumDailyLimit: number;
+  freeFeatures: SovereignAnalysisTierFeatures;
+  premiumFeatures: SovereignAnalysisTierFeatures;
+}
+
+export interface SovereignAnalysisAccessInfo {
+  config: SovereignAnalysisConfig;
+  tier: 'admin' | 'pro' | 'free' | 'guest';
+  allowed: boolean;
+  reason?: string;
+  usedToday: number;
+  dailyLimit: number | null; // null = unlimited
+  remainingToday: number | null; // null = unlimited
+  features: SovereignAnalysisTierFeatures;
+}
+
+export type SovereignMoveClassification =
+  | 'Brilliant Move'
+  | 'Best Move'
+  | 'Excellent Move'
+  | 'Good Move'
+  | 'Inaccuracy'
+  | 'Mistake'
+  | 'Blunder'
+  | 'Missed Opportunity';
+
+// ── Adventure System Control Center Types ───────────────────────────────────
+
+export type AdventureUnlockType =
+  | 'free'
+  | 'premium'
+  | 'points'
+  | 'stars'
+  | 'xp'
+  | 'achievement'
+  | 'manual'
+  | 'sequential';
+
+export type AdventureAiStyle =
+  | 'balanced'
+  | 'aggressive'
+  | 'defensive'
+  | 'positional'
+  | 'tactical';
+
+export type AdventureChallengeType =
+  | 'tactical'
+  | 'endgame'
+  | 'checkmate'
+  | 'defensive'
+  | 'puzzle'
+  | 'ai_game';
+
+export interface AdventureWorldVisualConfig {
+  mapTheme: 'cartoon_vibrant' | 'classic_royal' | 'cosmic' | 'emerald_forest' | 'crimson_citadel' | 'frost_peak';
+  pathStyle: 'winding' | 'stepping_stones' | 'constellation' | 'linear';
+  markerStyle: 'shield' | 'castle' | 'gem' | 'star_node';
+  backgroundStyle: 'gradient' | 'artwork' | 'pattern';
+  backgroundImage: string;
+  introArtwork: string;
+  completionArtwork: string;
+  iconName: string;
+  accentColor: string;
+  soundTheme: 'cartoon_pop' | 'classic_wood' | 'orchestral' | 'ambient_space';
+  musicEnabled: boolean;
+  animationEffect: 'sparkle' | 'pulse' | 'float' | 'minimal';
+  completionEffect: 'confetti_crown' | 'golden_burst' | 'fireworks' | 'subtle_banner';
+  loadingMessage: string;
+}
+
+export interface AdventureSubChallenge {
+  id: string;
+  title: string;
+  type: AdventureChallengeType;
+  fen: string;
+  playerColor: 'w' | 'b';
+  solutionMoves: string[];
+  acceptableLines: string[][];
+  objective: string;
+  explanation: string;
+}
+
+export interface AdventureStarRulesOverride {
+  enabled: boolean;
+  twoStarMinAccuracy: number;
+  twoStarMaxHints: number;
+  threeStarMinAccuracy: number;
+  threeStarMaxHints: number;
+  maxMovesForThreeStar: number | null;
+  timeLimitBonusSec: number | null;
+  mistakeAllowance: number;
+  bonusObjectiveText: string;
+}
+
+export interface AdventureLearningContent {
+  introTitle: string;
+  introBody: string;
+  chessConcepts: string[];
+  objectives: string[];
+  strategicTips: string[];
+  tacticalNotes: string;
+  endgameNotes: string;
+  mistakeFeedback: string;
+  postGameSummary: string;
+  completionMessage: string;
+  hintTiers: {
+    tier1Strategic: string;
+    tier2Positional: string;
+    tier3Tactical: string;
+    tier4Move: string;
+  };
+}
+
+export interface GlobalAdventureSettings {
+  enabled: boolean;
+  maintenanceMode: boolean;
+  maintenanceMessage: string;
+  xpMultiplier: number;
+  pointsMultiplier: number;
+  defaultUnlockBehavior: AdventureUnlockType;
+  allowSequentialOverride: boolean;
+  defaultFreeWorldsLimit: number;
+  defaultTimeLimitSec: number;
+  defaultHintLimit: number;
+  defaultAnalysisAvailability: 'during' | 'after' | 'both' | 'disabled';
+  defaultAnalysisDepth: number;
+  freeDailyAnalysisLimit: number;
+  proUnlimitedAnalysis: boolean;
+  defaultAiDifficulty: EndgameAiDifficulty;
+  defaultAiStyle: AdventureAiStyle;
+  defaultAiThinkMs: number;
+  defaultStarRules: EndgameStarRules;
+  dataRetentionDays: number;
+  emailNotificationsEnabled: boolean;
+  defaultSoundEnabled: boolean;
+  defaultMusicEnabled: boolean;
+  defaultVisualTheme: string;
+}
+
+export interface AdventureChallengeTemplate {
+  id: string;
+  name: string;
+  category: AdventureChallengeType;
+  difficulty: EndgameDifficultyRank;
+  fen: string;
+  playerColor: 'w' | 'b';
+  solutionMoves: string[];
+  acceptableLines: string[][];
+  objective: string;
+  explanation: string;
+  hints: string[];
+  tags: string[];
+  usageCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AdventureCustomAchievement {
+  id: string;
+  title: string;
+  description: string;
+  icon: string;
+  conditionType: 'levels_completed' | 'world_completed' | 'stars_earned' | 'perfect_three_stars' | 'ai_wins' | 'custom_manual';
+  conditionTargetId: string | null;
+  conditionThreshold: number;
+  xpReward: number;
+  pointsReward: number;
+  active: boolean;
+  earnedCount?: number;
+  createdAt: string;
+}
+
+export interface AdventureEvent {
+  id: string;
+  title: string;
+  eventType: 'limited_world' | 'weekend_challenge' | 'seasonal_campaign' | 'ai_tournament' | 'bonus_multiplier' | 'exclusive_achievement' | 'community_challenge';
+  description: string;
+  worldId: string | null;
+  xpMultiplier: number;
+  pointsMultiplier: number;
+  bonusXp: number;
+  bonusPoints: number;
+  exclusiveAchievementId: string | null;
+  startsAt: string;
+  endsAt: string;
+  active: boolean;
+  computedStatus?: 'scheduled' | 'active' | 'expired' | 'disabled';
+  createdAt: string;
+}
+
+export interface AdventureNotificationTemplate {
+  id: string;
+  triggerEvent:
+    | 'world_unlocked'
+    | 'level_unlocked'
+    | 'achievement_earned'
+    | 'reward_granted'
+    | 'world_completed'
+    | 'trial_failed'
+    | 'challenge_reminder'
+    | 'event_started'
+    | 'special_promo';
+  title: string;
+  body: string;
+  deliverInGame: boolean;
+  deliverEmail: boolean;
+  active: boolean;
+  updatedAt: string;
+}
+
+export interface AdventureDiagnosticIssue {
+  id: string;
+  severity: 'error' | 'warning' | 'info';
+  category: 'fen' | 'moves' | 'asset' | 'prerequisite' | 'content' | 'publish';
+  targetType: 'world' | 'level' | 'template' | 'event';
+  targetId: string;
+  targetTitle: string;
+  message: string;
+  suggestion: string;
+}
+
+export interface AdventureVisualAsset {
+  id: string;
+  name: string;
+  category: 'world_banner' | 'world_bg' | 'intro_art' | 'icon' | 'completion_art';
+  dataUrl: string;
+  mimeType: string;
+  sizeBytes: number;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface AdventureConfigSnapshot {
+  id: string;
+  label: string;
+  actorName: string;
+  createdAt: string;
+}
+
+
+
 
 

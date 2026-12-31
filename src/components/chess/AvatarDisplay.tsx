@@ -192,6 +192,8 @@ export const AvatarDisplay: React.FC<AvatarDisplayProps> = ({
           <img
             src={resolvedSrc}
             alt={altText}
+            loading="lazy"
+            decoding="async"
             referrerPolicy="no-referrer"
             onError={() => setImgError(true)}
             className="h-full w-full object-cover"

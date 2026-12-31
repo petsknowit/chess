@@ -15,11 +15,14 @@ import {
   getAllCustomizationItems,
   getEndgameWorldAdminOverview,
   getPhase3Config,
+  getSovereignAnalysisAccessForUser,
+  getSovereignAnalysisAdminOverview,
   getUserProfileCustomization,
   getUserTotalAdventureStars,
   getUserUnlockedItemIds,
   logAdventureAttempt,
   recordAdventureLevelAttempt,
+  recordSovereignAnalysisUsage,
   resetUserEndgameWorldProgress,
   revokeItemFromUser,
   saveAdventureActiveGame,
@@ -34,6 +37,12 @@ import {
   type UnlockType,
 } from './phase3Db.ts';
 import { ENDGAME_WORLD_ID, SOVEREIGN_GAUNTLET_WORLD_ID } from './endgameWorldData.ts';
+import {
+  dispatchAdventureNotification,
+  evaluateCustomAdventureAchievements,
+  getActiveAdventureMultipliers,
+  getGlobalAdventureSettings,
+} from './adventureControlDb.ts';
 import type { AcademyUser } from '../chess/types.ts';
 
 interface AuthedRequest extends Request {
@@ -374,10 +383,29 @@ export function createPhase3Router(deps: Phase3RouterDeps): express.Router {
         }
       }
 
+      const globalSettings = getGlobalAdventureSettings();
+      const mults = getActiveAdventureMultipliers();
+      const isMaintenance = Boolean(globalSettings.maintenanceMode) && !isAdminUser;
+      const isEnabled = (config.adventureModeEnabled && globalSettings.enabled && !isMaintenance) || isAdminUser;
+
       res.json({
-        enabled: config.adventureModeEnabled || isAdminUser,
+        enabled: isEnabled,
+        maintenanceMode: Boolean(globalSettings.maintenanceMode),
+        maintenanceMessage: globalSettings.maintenanceMessage || '',
         endgameWorldEnabled: config.endgameWorldEnabled || isAdminUser,
         endgameStarRules: config.endgameStarRules,
+        xpMultiplier: mults.xpMultiplier,
+        pointsMultiplier: mults.pointsMultiplier,
+        activeEvents: mults.activeEvents,
+        globalSettings: {
+          defaultTimeLimitSec: globalSettings.defaultTimeLimitSec,
+          defaultHintLimit: globalSettings.defaultHintLimit,
+          defaultAnalysisAvailability: globalSettings.defaultAnalysisAvailability,
+          defaultSoundEnabled: globalSettings.defaultSoundEnabled,
+          defaultMusicEnabled: globalSettings.defaultMusicEnabled,
+          defaultVisualTheme: globalSettings.defaultVisualTheme,
+          defaultStarRules: globalSettings.defaultStarRules,
+        },
         totalStars,
         maxStars: worlds.reduce((acc, w) => acc + (w.levelsCount || 5) * 3, 0),
         worlds,
@@ -456,6 +484,22 @@ export function createPhase3Router(deps: Phase3RouterDeps): express.Router {
         is_published?: number;
         briefing_json?: string;
         postgame_json?: string;
+        level_type?: string;
+        difficulty_tier?: string;
+        ai_style?: string;
+        ai_depth_override?: number;
+        ai_think_ms?: number;
+        time_limit_sec?: number;
+        move_limit?: number;
+        mistake_allowance?: number;
+        is_hidden?: number;
+        is_bonus?: number;
+        completion_message?: string;
+        tutorial_text?: string;
+        star_rules_json?: string;
+        unlock_conditions_json?: string;
+        sub_challenges_json?: string;
+        learning_content_json?: string;
       }>('SELECT * FROM adventure_levels WHERE id = ?', [levelId]);
 
       if (!lvl) {
@@ -465,28 +509,33 @@ export function createPhase3Router(deps: Phase3RouterDeps): express.Router {
 
       let userProg = null;
       let activeGame = null;
+      let accessOverride: string | null = null;
       if (opt) {
         userProg = queryOne<{ stars: number; score: number; hints_used: number; moves_taken: number }>(
           'SELECT stars, score, hints_used, moves_taken FROM adventure_progress WHERE user_id = ? AND level_id = ?',
           [opt.userId, levelId]
         );
         activeGame = getAdventureActiveGame(opt.userId, levelId);
+        accessOverride =
+          queryOne<{ access_mode: string }>(
+            'SELECT access_mode FROM adventure_level_access_overrides WHERE user_id = ? AND level_id = ?',
+            [opt.userId, levelId]
+          )?.access_mode || null;
       }
 
-      let briefing = null;
-      let postgame = null;
-      try {
-        const b = JSON.parse(lvl.briefing_json || '{}');
-        if (b && b.endgameType) briefing = b;
-      } catch {
-        briefing = null;
-      }
-      try {
-        const p = JSON.parse(lvl.postgame_json || '{}');
-        if (p && p.goodPlayNote) postgame = p;
-      } catch {
-        postgame = null;
-      }
+      const safeParse = <T,>(raw: string | undefined, fallback: T): T => {
+        if (!raw) return fallback;
+        try {
+          return JSON.parse(raw) as T;
+        } catch {
+          return fallback;
+        }
+      };
+
+      const briefingParsed = safeParse<Record<string, unknown> | null>(lvl.briefing_json, null);
+      const briefing = briefingParsed && briefingParsed.endgameType ? briefingParsed : null;
+      const postgameParsed = safeParse<Record<string, unknown> | null>(lvl.postgame_json, null);
+      const postgame = postgameParsed && postgameParsed.goodPlayNote ? postgameParsed : null;
 
       res.json({
         level: {
@@ -499,9 +548,9 @@ export function createPhase3Router(deps: Phase3RouterDeps): express.Router {
           learningObjective: lvl.learning_objective,
           fenStart: lvl.fen_start,
           playerColor: lvl.player_color === 'b' ? 'b' : 'w',
-          solutionMoves: JSON.parse(lvl.solution_moves_json || '[]'),
-          acceptableLines: JSON.parse(lvl.acceptable_lines_json || '[]'),
-          hints: JSON.parse(lvl.hints_json || '[]'),
+          solutionMoves: safeParse<string[]>(lvl.solution_moves_json, []),
+          acceptableLines: safeParse<string[][]>(lvl.acceptable_lines_json, []),
+          hints: safeParse<string[]>(lvl.hints_json, []),
           explanation: lvl.explanation,
           xpReward: lvl.xp_reward,
           pointsReward: lvl.points_reward,
@@ -513,6 +562,23 @@ export function createPhase3Router(deps: Phase3RouterDeps): express.Router {
           isPublished: lvl.is_published !== 0,
           briefing,
           postgame,
+          levelType: lvl.level_type || '',
+          difficultyTier: lvl.difficulty_tier || '',
+          aiStyle: lvl.ai_style || 'balanced',
+          aiDepthOverride: Number(lvl.ai_depth_override || 0),
+          aiThinkMs: Number(lvl.ai_think_ms || 0),
+          timeLimitSec: Number(lvl.time_limit_sec || 0),
+          moveLimit: Number(lvl.move_limit || 0),
+          mistakeAllowance: Number(lvl.mistake_allowance || 0),
+          isHidden: lvl.is_hidden === 1,
+          isBonus: lvl.is_bonus === 1,
+          completionMessage: lvl.completion_message || '',
+          tutorialText: lvl.tutorial_text || '',
+          starRulesOverride: safeParse(lvl.star_rules_json, null),
+          unlockConditions: safeParse(lvl.unlock_conditions_json, null),
+          subChallenges: safeParse(lvl.sub_challenges_json, []),
+          learningContent: safeParse(lvl.learning_content_json, null),
+          accessOverride,
         },
         userProgress: userProg,
         activeGame,
@@ -582,14 +648,16 @@ export function createPhase3Router(deps: Phase3RouterDeps): express.Router {
     accuracy: z.number().min(0).max(100).default(0),
     hintsUsed: z.number().int().min(0).default(0),
     movesTaken: z.number().int().min(0).default(0),
+    durationSec: z.number().int().min(0).max(86400).optional(),
+    abandoned: z.boolean().optional(),
   });
 
   router.post('/api/adventure/levels/:levelId/attempt', requireAuth, (req: AuthedRequest, res: Response) => {
     try {
       const { levelId } = req.params;
       const body = LogAttemptSchema.parse(req.body);
-      const lvl = queryOne<{ world_id: string; ai_difficulty?: string }>(
-        'SELECT world_id, ai_difficulty FROM adventure_levels WHERE id = ?',
+      const lvl = queryOne<{ world_id: string; ai_difficulty?: string; title?: string }>(
+        'SELECT world_id, ai_difficulty, title FROM adventure_levels WHERE id = ?',
         [levelId]
       );
       if (!lvl) {
@@ -606,7 +674,20 @@ export function createPhase3Router(deps: Phase3RouterDeps): express.Router {
         accuracy: body.accuracy,
         hintsUsed: body.hintsUsed,
         movesTaken: body.movesTaken,
+        durationSec: body.durationSec,
+        abandoned: body.abandoned,
       });
+      if (body.outcome === 'loss' && !body.abandoned) {
+        try {
+          dispatchAdventureNotification({
+            userId: req.userId!,
+            triggerEvent: 'trial_failed',
+            vars: { levelTitle: lvl.title || levelId },
+          });
+        } catch {
+          // non-blocking notification
+        }
+      }
       deleteAdventureActiveGame(req.userId!, levelId);
       res.json({ success: true });
     } catch (err: unknown) {
@@ -624,14 +705,24 @@ export function createPhase3Router(deps: Phase3RouterDeps): express.Router {
     movesTaken: z.number().int().min(1).default(1),
     accuracy: z.number().min(0).max(100).optional(),
     outcome: z.enum(['win', 'draw']).optional(),
+    durationSec: z.number().int().min(0).max(86400).optional(),
   });
 
   router.post('/api/adventure/levels/:levelId/complete', requireAuth, (req: AuthedRequest, res: Response) => {
     try {
       const { levelId } = req.params;
-      const { stars, hintsUsed, movesTaken, accuracy, outcome } = CompleteLevelSchema.parse(req.body);
+      const { stars, hintsUsed, movesTaken, accuracy, outcome, durationSec } = CompleteLevelSchema.parse(req.body);
       const userId = req.userId!;
       const config = getPhase3Config();
+      const globalSettings = getGlobalAdventureSettings();
+      const isAdminUser = req.userRole === 'admin';
+
+      if (!isAdminUser && (globalSettings.maintenanceMode || !globalSettings.enabled)) {
+        res.status(503).json({
+          error: globalSettings.maintenanceMessage || 'Adventure Mode is temporarily under maintenance.',
+        });
+        return;
+      }
 
       const lvl = queryOne<{
         id: string;
@@ -640,7 +731,8 @@ export function createPhase3Router(deps: Phase3RouterDeps): express.Router {
         play_mode?: string;
         ai_difficulty?: string;
         sort_order: number;
-      }>('SELECT id, world_id, title, play_mode, ai_difficulty, sort_order FROM adventure_levels WHERE id = ?', [
+        star_rules_json?: string;
+      }>('SELECT id, world_id, title, play_mode, ai_difficulty, sort_order, star_rules_json FROM adventure_levels WHERE id = ?', [
         levelId,
       ]);
       if (!lvl) {
@@ -649,17 +741,30 @@ export function createPhase3Router(deps: Phase3RouterDeps): express.Router {
       }
 
       const user = loadUserState(userId);
-      const isAdminUser = req.userRole === 'admin';
       const isPremium = isUserProActive(user, req.userRole);
-      const worlds = getAdventureWorldsForUser(userId, isPremium, isAdminUser, isAdminUser);
-      const worldInfo = worlds.find((w) => w.id === lvl.world_id);
+      const prevWorlds = getAdventureWorldsForUser(userId, isPremium, isAdminUser, isAdminUser);
+      const worldInfo = prevWorlds.find((w) => w.id === lvl.world_id);
       if (worldInfo && !worldInfo.isUnlocked && !isAdminUser) {
         res.status(403).json({ error: 'Unlock this adventure world before completing its levels.' });
         return;
       }
 
-      // Enforce sequential level unlock inside Endgame World & Sovereign Gauntlet for non-admins
-      if ((lvl.world_id === ENDGAME_WORLD_ID || lvl.world_id === SOVEREIGN_GAUNTLET_WORLD_ID) && !isAdminUser) {
+      // Per-level access override check
+      const override = queryOne<{ access_mode: string }>(
+        'SELECT access_mode FROM adventure_level_access_overrides WHERE user_id = ? AND level_id = ?',
+        [userId, levelId]
+      )?.access_mode;
+      if (override === 'revoke' && !isAdminUser) {
+        res.status(403).json({ error: 'Access to this level is currently restricted by an administrator.' });
+        return;
+      }
+
+      // Enforce sequential level unlock inside Endgame World & Sovereign Gauntlet for non-admins (unless explicitly granted)
+      if (
+        (lvl.world_id === ENDGAME_WORLD_ID || lvl.world_id === SOVEREIGN_GAUNTLET_WORLD_ID) &&
+        !isAdminUser &&
+        override !== 'grant'
+      ) {
         const orderedLevels = queryAll<{ id: string }>(
           'SELECT id FROM adventure_levels WHERE world_id = ? AND COALESCE(is_published, 1) = 1 ORDER BY sort_order ASC, level_number ASC',
           [lvl.world_id]
@@ -678,9 +783,33 @@ export function createPhase3Router(deps: Phase3RouterDeps): express.Router {
         }
       }
 
+      // Honor per-level star rules override if enabled
+      let starRules = config.endgameStarRules;
+      if (lvl.star_rules_json) {
+        try {
+          const sr = JSON.parse(lvl.star_rules_json) as {
+            enabled?: boolean;
+            threeStarMaxHints?: number;
+            threeStarMinAccuracy?: number;
+            twoStarMaxHints?: number;
+            twoStarMinAccuracy?: number;
+          };
+          if (sr.enabled) {
+            starRules = {
+              threeStarMaxHints: typeof sr.threeStarMaxHints === 'number' ? sr.threeStarMaxHints : starRules.threeStarMaxHints,
+              threeStarMinAccuracy: typeof sr.threeStarMinAccuracy === 'number' ? sr.threeStarMinAccuracy : starRules.threeStarMinAccuracy,
+              twoStarMaxHints: typeof sr.twoStarMaxHints === 'number' ? sr.twoStarMaxHints : starRules.twoStarMaxHints,
+              twoStarMinAccuracy: typeof sr.twoStarMinAccuracy === 'number' ? sr.twoStarMinAccuracy : starRules.twoStarMinAccuracy,
+            };
+          }
+        } catch {
+          // ignore malformed JSON
+        }
+      }
+
       const computedStars =
         lvl.play_mode === 'ai_game' && typeof accuracy === 'number'
-          ? computeEndgameStars(accuracy, hintsUsed, config.endgameStarRules)
+          ? computeEndgameStars(accuracy, hintsUsed, starRules)
           : stars ?? 1;
 
       const result = runTransaction(() => {
@@ -692,6 +821,7 @@ export function createPhase3Router(deps: Phase3RouterDeps): express.Router {
           hintsUsed,
           movesTaken,
           accuracy,
+          durationSec,
         });
 
         // Award XP & Points if applicable (preventing duplicate awards on replays)
@@ -742,6 +872,7 @@ export function createPhase3Router(deps: Phase3RouterDeps): express.Router {
             accuracy: typeof accuracy === 'number' ? accuracy : 80,
             hintsUsed,
             movesTaken,
+            durationSec,
           });
         }
 
@@ -758,6 +889,13 @@ export function createPhase3Router(deps: Phase3RouterDeps): express.Router {
         endgameRewards = evaluateSovereignGauntletRewards(userId, loadUserState, saveUserStateToDb);
       }
 
+      let newlyUnlockedCustomAchievements: Array<{ id: string; title: string; xpReward: number; pointsReward: number }> = [];
+      try {
+        newlyUnlockedCustomAchievements = evaluateCustomAdventureAchievements(userId);
+      } catch {
+        newlyUnlockedCustomAchievements = [];
+      }
+
       const freshUser = queryOne<{ xp: number; points_balance: number }>(
         'SELECT xp, points_balance FROM academy_users WHERE id = ?',
         [userId]
@@ -772,6 +910,7 @@ export function createPhase3Router(deps: Phase3RouterDeps): express.Router {
       const totalStars = getUserTotalAdventureStars(userId);
       const updatedWorlds = getAdventureWorldsForUser(userId, isPremium, isAdminUser, isAdminUser);
       const currentWorldIdx = updatedWorlds.findIndex((w) => w.id === lvl.world_id);
+      const currentWorldNow = currentWorldIdx >= 0 ? updatedWorlds[currentWorldIdx] : null;
       const nextWorldRaw =
         currentWorldIdx >= 0 && currentWorldIdx + 1 < updatedWorlds.length
           ? updatedWorlds[currentWorldIdx + 1]
@@ -783,6 +922,41 @@ export function createPhase3Router(deps: Phase3RouterDeps): express.Router {
           )
         : null;
 
+      // Dispatch Adventure notifications (non-blocking)
+      try {
+        if (result.isFirstCompletion && nextLvl) {
+          dispatchAdventureNotification({
+            userId,
+            triggerEvent: 'level_unlocked',
+            vars: { levelTitle: nextLvl.title, worldTitle: currentWorldNow?.title || '' },
+          });
+        }
+        if (
+          result.isFirstCompletion &&
+          currentWorldNow &&
+          (currentWorldNow.levelsCount ?? 0) > 0 &&
+          (currentWorldNow.userCompletedCount ?? 0) >= (currentWorldNow.levelsCount ?? 0)
+        ) {
+          dispatchAdventureNotification({
+            userId,
+            triggerEvent: 'world_completed',
+            vars: { worldTitle: currentWorldNow.title, totalStars },
+          });
+        }
+        for (const uw of updatedWorlds) {
+          const prevW = prevWorlds.find((pw) => pw.id === uw.id);
+          if (uw.isUnlocked && prevW && !prevW.isUnlocked) {
+            dispatchAdventureNotification({
+              userId,
+              triggerEvent: 'world_unlocked',
+              vars: { worldTitle: uw.title },
+            });
+          }
+        }
+      } catch {
+        // non-blocking
+      }
+
       res.json({
         success: true,
         starsEarned: computedStars,
@@ -792,6 +966,7 @@ export function createPhase3Router(deps: Phase3RouterDeps): express.Router {
         pointsAwarded: result.pointsAwarded,
         unlockedItemName: result.unlockedItemName,
         newlyUnlockedAchievements: endgameRewards.newlyUnlockedAchievements,
+        newlyUnlockedCustomAchievements,
         unlockedTitleName: endgameRewards.unlockedTitleName,
         userXp: freshUser?.xp ?? 0,
         pointsBalance: freshUser?.points_balance ?? 0,
@@ -1416,6 +1591,107 @@ export function createPhase3Router(deps: Phase3RouterDeps): express.Router {
       res.json({ success: true, email: user.email });
     } catch (err: unknown) {
       res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  // ══════════════════════════════════════════════════════════════════════════════
+  // SOVEREIGN GAUNTLET AI GAME ANALYSIS CONFIG, QUOTA & ADMIN CONTROLS
+  // ══════════════════════════════════════════════════════════════════════════════
+
+  router.get('/api/adventure/sovereign/analysis-config', (req: AuthedRequest, res: Response) => {
+    const opt = getOptionalUser(req, loadUserState);
+    const isPremium = opt ? isUserProActive(opt.user, opt.role) : false;
+    const access = getSovereignAnalysisAccessForUser(opt?.userId ?? null, opt?.role ?? null, isPremium);
+    res.json(access);
+  });
+
+  const SovereignUsageSchema = z.object({
+    levelId: z.string().min(1).max(128),
+    movesAnalyzed: z.number().int().min(0).max(500).default(0),
+    depthUsed: z.number().int().min(1).max(4).default(2),
+    durationMs: z.number().int().min(0).max(120000).default(0),
+  });
+
+  router.post('/api/adventure/sovereign/analysis-usage', (req: AuthedRequest, res: Response) => {
+    try {
+      const body = SovereignUsageSchema.parse(req.body || {});
+      const opt = getOptionalUser(req, loadUserState);
+      if (!opt) {
+        const guestAccess = getSovereignAnalysisAccessForUser(null, null, false);
+        if (!guestAccess.allowed) {
+          res.status(403).json({ error: guestAccess.reason || 'Analysis disabled', access: guestAccess });
+          return;
+        }
+        res.json({ ok: true, access: guestAccess });
+        return;
+      }
+
+      const isPremium = isUserProActive(opt.user, opt.role);
+      const outcome = recordSovereignAnalysisUsage({
+        userId: opt.userId,
+        role: opt.role,
+        isPremium,
+        levelId: body.levelId,
+        movesAnalyzed: body.movesAnalyzed,
+        depthUsed: body.depthUsed,
+        durationMs: body.durationMs,
+      });
+      if (!outcome.ok) {
+        res.status(403).json({
+          error: outcome.access.reason || 'Analysis daily limit reached.',
+          access: outcome.access,
+        });
+        return;
+      }
+      res.json(outcome);
+    } catch (err: unknown) {
+      res.status(400).json({ error: (err as Error).message || 'Invalid analysis usage payload' });
+    }
+  });
+
+  router.get('/api/admin/sovereign-analysis', requireAdmin, (_req: AuthedRequest, res: Response) => {
+    res.json(getSovereignAnalysisAdminOverview());
+  });
+
+  const SovereignTierFeaturesSchema = z.object({
+    moveByMove: z.boolean(),
+    positionInsights: z.boolean(),
+    recommendedMoves: z.boolean(),
+    keyMoments: z.boolean(),
+    teachMe: z.boolean(),
+  });
+
+  const SovereignConfigUpdateSchema = z.object({
+    enabled: z.boolean(),
+    analysisDepth: z.number().int().min(1).max(4),
+    engineStrength: z.enum(['beginner', 'intermediate', 'expert', 'master', 'grandmaster']),
+    recommendedMovesCount: z.number().int().min(1).max(5),
+    freeDailyLimit: z.number().int().min(0).max(500),
+    unlimitedForPro: z.boolean(),
+    premiumDailyLimit: z.number().int().min(1).max(1000),
+    freeFeatures: SovereignTierFeaturesSchema,
+    premiumFeatures: SovereignTierFeaturesSchema,
+  });
+
+  router.put('/api/admin/sovereign-analysis', requireAdmin, (req: AuthedRequest, res: Response) => {
+    try {
+      const nextSov = SovereignConfigUpdateSchema.parse(req.body);
+      const current = getPhase3Config();
+      const updated: Phase3Config = {
+        ...current,
+        sovereignAnalysis: nextSov,
+      };
+      savePhase3Config(updated);
+      writeAuditLog(
+        req.userId || 'admin',
+        'Admin',
+        'sovereign_analysis.config_updated',
+        SOVEREIGN_GAUNTLET_WORLD_ID,
+        `Updated Sovereign Analysis config (enabled=${nextSov.enabled}, depth=${nextSov.analysisDepth}, strength=${nextSov.engineStrength}, candidates=${nextSov.recommendedMovesCount}, freeLimit=${nextSov.freeDailyLimit})`
+      );
+      res.json({ success: true, config: nextSov });
+    } catch (err: unknown) {
+      res.status(400).json({ error: (err as Error).message || 'Invalid Sovereign Analysis configuration' });
     }
   });
 

@@ -19,6 +19,8 @@ import {
   BookOpen,
   Swords,
   Target,
+  Bell,
+  AlertTriangle,
 } from 'lucide-react';
 import { api } from '../../lib/api.ts';
 import { ChessBoard } from './ChessBoard.tsx';
@@ -70,6 +72,8 @@ interface WorldData {
   userCompletedCount: number;
   isUnlocked: boolean;
   accessOverride?: 'grant' | 'revoke' | null;
+  unlockType?: string;
+  pointsCost?: number;
 }
 
 interface LevelData {
@@ -154,6 +158,20 @@ export const AdventureView: React.FC<AdventureViewProps> = ({
   const [endgameTutorialIsUnlock, setEndgameTutorialIsUnlock] = useState(false);
   const prevEndgameUnlockedRef = React.useRef<boolean | null>(null);
   const egTutorialStorageKey = `gambit_eg_tutorial_seen_${user?.id || user?.email || 'guest'}`;
+  const levelStartTimeRef = React.useRef<number>(Date.now());
+
+  // Live Adventure Control state
+  const [maintenanceMode, setMaintenanceMode] = useState(false);
+  const [maintenanceMessage, setMaintenanceMessage] = useState('');
+  const [xpMultiplier, setXpMultiplier] = useState(1);
+  const [pointsMultiplier, setPointsMultiplier] = useState(1);
+  const [activeEventTitles, setActiveEventTitles] = useState<string[]>([]);
+  const [advNotifs, setAdvNotifs] = useState<
+    Array<{ id: string; triggerEvent: string; title: string; body: string; isRead: boolean; createdAt: string }>
+  >([]);
+  const [unreadNotifs, setUnreadNotifs] = useState(0);
+  const [showNotifs, setShowNotifs] = useState(false);
+  const [unlockingWorldId, setUnlockingWorldId] = useState<string | null>(null);
 
   // Play Level State
   const [activeLevel, setActiveLevel] = useState<LevelData | null>(null);
@@ -260,6 +278,11 @@ export const AdventureView: React.FC<AdventureViewProps> = ({
       setMaxStars(res.maxStars || 90);
       if (res.endgameStarRules) setEndgameStarRules(res.endgameStarRules);
       setNextLevelInfo(res.nextLevel);
+      setMaintenanceMode(Boolean(res.maintenanceMode));
+      setMaintenanceMessage(res.maintenanceMessage || '');
+      setXpMultiplier(Number(res.xpMultiplier || 1));
+      setPointsMultiplier(Number(res.pointsMultiplier || 1));
+      setActiveEventTitles((res.activeEvents || []).map((ev) => ev.title).filter(Boolean));
 
       // Automatically display Endgame World Tutorial popup when Endgame World unlocks
       const egWorld = worldsList.find((w) => w.id === 'world_endgame_world');
@@ -288,7 +311,44 @@ export const AdventureView: React.FC<AdventureViewProps> = ({
   useEffect(() => {
     prevEndgameUnlockedRef.current = null;
     void fetchOverview();
-  }, [user]);
+    if (!isGuest && user) {
+      api
+        .getAdventureNotifications()
+        .then((r) => {
+          setAdvNotifs(r.notifications || []);
+          setUnreadNotifs(r.unreadCount || 0);
+        })
+        .catch(() => {});
+    }
+  }, [user, isGuest]);
+
+  const handleMarkNotifsRead = async () => {
+    try {
+      await api.markAdventureNotificationsRead();
+      setUnreadNotifs(0);
+      setAdvNotifs((prev) => prev.map((n) => ({ ...n, isRead: true })));
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleUnlockWithPoints = async (w: WorldData) => {
+    if (isGuest || !user) {
+      onRequireAuth(`Sign in to unlock ${w.title} with points.`);
+      return;
+    }
+    setUnlockingWorldId(w.id);
+    try {
+      const res = await api.unlockAdventureWorldWithPoints(w.id);
+      onPointsUpdated?.(res.newBalance);
+      onToast?.(`Unlocked ${res.worldTitle}!`);
+      await fetchOverview(true);
+    } catch (e) {
+      onToast?.((e as Error).message || 'Unable to unlock world');
+    } finally {
+      setUnlockingWorldId(null);
+    }
+  };
 
   // Load levels when a world is selected
   const handleSelectWorld = async (worldId: string, launchFirstLevel = false) => {
@@ -336,6 +396,7 @@ export const AdventureView: React.FC<AdventureViewProps> = ({
 
   // Launch a level
   const handleStartLevel = (level: LevelData) => {
+    levelStartTimeRef.current = Date.now();
     setActiveLevel(level);
     const c = new Chess(level.fenStart);
     setChessInstance(c);
@@ -614,10 +675,12 @@ export const AdventureView: React.FC<AdventureViewProps> = ({
     }
 
     try {
+      const durationSec = Math.max(1, Math.round((Date.now() - levelStartTimeRef.current) / 1000));
       const res = await api.completeAdventureLevel(activeLevel.id, {
         stars: starsEarned,
         hintsUsed: hintsUsedCount,
         movesTaken: Math.max(1, totalMovesCount ?? moveIndex + 1),
+        durationSec,
       });
 
       setVictoryData({
@@ -950,6 +1013,74 @@ export const AdventureView: React.FC<AdventureViewProps> = ({
               </div>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* ── Live Maintenance Notice / Active Events / Notifications ── */}
+      {maintenanceMode && (
+        <div className="flex items-start gap-3 rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 text-amber-800 dark:text-amber-200">
+          <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-500" />
+          <div className="text-xs sm:text-sm">
+            <span className="font-bold">
+              {user?.role === 'admin' ? 'Admin Notice — Maintenance Mode Active: ' : 'Adventure Mode Maintenance: '}
+            </span>
+            <span>
+              {maintenanceMessage || 'Adventure Mode is currently undergoing scheduled maintenance. Please check back shortly.'}
+            </span>
+          </div>
+        </div>
+      )}
+
+      {(xpMultiplier > 1 || pointsMultiplier > 1 || activeEventTitles.length > 0) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-500/30 bg-gradient-to-r from-emerald-500/10 to-amber-500/10 px-4 py-2.5 text-xs">
+          <div className="flex items-center gap-2 font-bold text-emerald-800 dark:text-emerald-200">
+            <Sparkles className="h-4 w-4 text-amber-500" />
+            <span>
+              {activeEventTitles.length > 0 ? activeEventTitles.join(' · ') : 'Bonus Event Active'}
+            </span>
+          </div>
+          <div className="flex items-center gap-2 font-extrabold text-amber-700 dark:text-amber-300">
+            {xpMultiplier > 1 && <span className="rounded-full bg-amber-500/20 px-2.5 py-0.5">{xpMultiplier}x XP</span>}
+            {pointsMultiplier > 1 && <span className="rounded-full bg-emerald-500/20 px-2.5 py-0.5">{pointsMultiplier}x Pts</span>}
+          </div>
+        </div>
+      )}
+
+      {!isGuest && advNotifs.length > 0 && (
+        <div className="relative flex justify-end">
+          <button
+            type="button"
+            onClick={() => {
+              const next = !showNotifs;
+              setShowNotifs(next);
+              if (next && unreadNotifs > 0) void handleMarkNotifsRead();
+            }}
+            className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 shadow-sm hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+          >
+            <Bell className="h-3.5 w-3.5 text-sky-500" />
+            <span>Adventure Alerts</span>
+            {unreadNotifs > 0 && (
+              <span className="rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] font-black text-white">
+                {unreadNotifs}
+              </span>
+            )}
+          </button>
+          {showNotifs && (
+            <div className="absolute right-0 top-9 z-40 w-80 max-w-[90vw] space-y-1.5 rounded-2xl border border-slate-200 bg-white p-3 shadow-2xl dark:border-slate-700 dark:bg-slate-900">
+              <div className="flex items-center justify-between border-b border-slate-100 pb-1.5 text-xs font-bold dark:border-slate-800">
+                <span>Notifications</span>
+                <button type="button" onClick={() => setShowNotifs(false)} className="text-slate-400 hover:text-slate-600">Close</button>
+              </div>
+              <div className="max-h-60 space-y-1.5 overflow-y-auto">
+                {advNotifs.slice(0, 8).map((n) => (
+                  <div key={n.id} className={`rounded-xl p-2 text-xs ${n.isRead ? 'bg-slate-50 dark:bg-slate-800/50' : 'bg-sky-500/10'}`}>
+                    <div className="font-bold text-slate-900 dark:text-white">{n.title}</div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-300">{n.body}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -1688,7 +1819,21 @@ export const AdventureView: React.FC<AdventureViewProps> = ({
                     {/* Action Button */}
                     <div className="pt-2">
                       {isLocked ? (
-                        w.isPremium ? (
+                        w.unlockType === 'points' && (w.pointsCost || 0) > 0 ? (
+                          <button
+                            type="button"
+                            disabled={unlockingWorldId === w.id}
+                            onClick={() => void handleUnlockWithPoints(w)}
+                            className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 py-2.5 text-xs font-bold text-white shadow-sm transition hover:opacity-95 disabled:opacity-50"
+                          >
+                            <Coins className="h-3.5 w-3.5" />
+                            <span>
+                              {unlockingWorldId === w.id
+                                ? 'Unlocking...'
+                                : `Unlock for ${w.pointsCost} Points`}
+                            </span>
+                          </button>
+                        ) : w.isPremium ? (
                           <button
                             type="button"
                             onClick={onOpenCheckout}

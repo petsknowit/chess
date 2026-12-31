@@ -8,6 +8,8 @@ import {
   Edit3,
   Eye,
   EyeOff,
+  Lightbulb,
+  Microscope,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -23,7 +25,13 @@ import {
 } from 'lucide-react';
 import { api } from '../../../lib/api.ts';
 import { MiniChessPreview } from '../MiniChessPreview.tsx';
-import type { EndgameAiDifficulty, EndgameDifficultyRank, EndgameStarRules } from '../../../chess/types.ts';
+import type {
+  EndgameAiDifficulty,
+  EndgameDifficultyRank,
+  EndgameStarRules,
+  SovereignAnalysisConfig,
+  SovereignAnalysisTierFeatures,
+} from '../../../chess/types.ts';
 
 interface AdminEndgameWorldTabProps {
   onNotify?: (msg: string) => void;
@@ -82,8 +90,11 @@ const EMPTY_DRAFT: LevelEditDraft = {
 
 export const AdminEndgameWorldTab: React.FC<AdminEndgameWorldTabProps> = ({ onNotify }) => {
   const [loading, setLoading] = useState(true);
-  const [subTab, setSubTab] = useState<'levels' | 'settings' | 'access' | 'analytics'>('levels');
+  const [subTab, setSubTab] = useState<'levels' | 'settings' | 'access' | 'analytics' | 'analysis'>('levels');
   const [data, setData] = useState<Awaited<ReturnType<typeof api.adminGetEndgameWorld>> | null>(null);
+  const [sovData, setSovData] = useState<Awaited<ReturnType<typeof api.adminGetSovereignAnalysis>> | null>(null);
+  const [sovDraft, setSovDraft] = useState<SovereignAnalysisConfig | null>(null);
+  const [savingSov, setSavingSov] = useState(false);
 
   // Settings form
   const [worldEnabled, setWorldEnabled] = useState(true);
@@ -121,8 +132,15 @@ export const AdminEndgameWorldTab: React.FC<AdminEndgameWorldTabProps> = ({ onNo
   const loadData = async () => {
     try {
       setLoading(true);
-      const res = await api.adminGetEndgameWorld();
+      const [res, sovRes] = await Promise.all([
+        api.adminGetEndgameWorld(),
+        api.adminGetSovereignAnalysis().catch(() => null),
+      ]);
       setData(res);
+      if (sovRes) {
+        setSovData(sovRes);
+        setSovDraft(sovRes.config);
+      }
       setWorldEnabled(res.config.endgameWorldEnabled);
       setRequiredStars(res.config.endgameWorldRequiredStars);
       setStarRules(res.config.endgameStarRules);
@@ -146,6 +164,27 @@ export const AdminEndgameWorldTab: React.FC<AdminEndgameWorldTabProps> = ({ onNo
   useEffect(() => {
     void loadData();
   }, []);
+
+  const handleSaveSovereignAnalysis = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!sovDraft) return;
+    try {
+      setSavingSov(true);
+      await api.adminUpdateSovereignAnalysis({
+        ...sovDraft,
+        analysisDepth: Math.min(4, Math.max(1, Number(sovDraft.analysisDepth) || 2)),
+        recommendedMovesCount: Math.min(5, Math.max(1, Number(sovDraft.recommendedMovesCount) || 3)),
+        freeDailyLimit: Math.max(0, Number(sovDraft.freeDailyLimit) || 0),
+        premiumDailyLimit: Math.max(1, Number(sovDraft.premiumDailyLimit) || 50),
+      });
+      onNotify?.('Sovereign Gauntlet AI Analysis settings saved.');
+      await loadData();
+    } catch (err) {
+      onNotify?.((err as Error).message || 'Failed to save Sovereign Analysis settings');
+    } finally {
+      setSavingSov(false);
+    }
+  };
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -435,6 +474,7 @@ export const AdminEndgameWorldTab: React.FC<AdminEndgameWorldTabProps> = ({ onNo
             { id: 'settings', label: 'World & Star Rules' },
             { id: 'access', label: 'User Access & Reset' },
             { id: 'analytics', label: 'Completion & AI Stats' },
+            { id: 'analysis', label: 'Sovereign AI Analysis' },
           ] as const
         ).map((item) => (
           <button
@@ -954,6 +994,260 @@ export const AdminEndgameWorldTab: React.FC<AdminEndgameWorldTabProps> = ({ onNo
               </table>
             )}
           </div>
+        </div>
+      )}
+
+      {/* ── TAB 5: SOVEREIGN GAUNTLET AI GAME ANALYSIS CONTROLS & MONITORING ── */}
+      {subTab === 'analysis' && sovDraft && (
+        <div className="space-y-6">
+          <form
+            onSubmit={handleSaveSovereignAnalysis}
+            className="rounded-3xl border border-slate-200 bg-white p-6 space-y-5 dark:border-slate-800 dark:bg-slate-900"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="flex items-center gap-2 text-sm font-black text-slate-900 dark:text-white">
+                  <Microscope className="h-4 w-4 text-cyan-500" />
+                  Sovereign Gauntlet AI Analysis Controls
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Configure engine depth, candidate move count, daily usage caps, and Free vs Pro sub-features. Administrators always retain unlimited full access.
+                </p>
+              </div>
+              <label className="flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-200">
+                <input
+                  type="checkbox"
+                  checked={sovDraft.enabled}
+                  onChange={(e) => setSovDraft({ ...sovDraft, enabled: e.target.checked })}
+                  className="h-4 w-4 accent-cyan-500"
+                />
+                Enable Analyze Game Button
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3 text-xs">
+              <div>
+                <label className="font-bold text-slate-700 dark:text-slate-300">
+                  Engine Analysis Depth (1–4)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={4}
+                  value={sovDraft.analysisDepth}
+                  onChange={(e) => setSovDraft({ ...sovDraft, analysisDepth: Number(e.target.value) })}
+                  className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 dark:border-slate-700 dark:bg-slate-800"
+                />
+              </div>
+              <div>
+                <label className="font-bold text-slate-700 dark:text-slate-300">
+                  Engine Strength Preset
+                </label>
+                <select
+                  value={sovDraft.engineStrength}
+                  onChange={(e) =>
+                    setSovDraft({ ...sovDraft, engineStrength: e.target.value as EndgameAiDifficulty })
+                  }
+                  className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 dark:border-slate-700 dark:bg-slate-800"
+                >
+                  {(['beginner', 'intermediate', 'expert', 'master', 'grandmaster'] as const).map((tier) => (
+                    <option key={tier} value={tier}>
+                      {tier.toUpperCase()}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="font-bold text-slate-700 dark:text-slate-300">
+                  Recommended Candidate Moves (1–5)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={5}
+                  value={sovDraft.recommendedMovesCount}
+                  onChange={(e) =>
+                    setSovDraft({ ...sovDraft, recommendedMovesCount: Number(e.target.value) })
+                  }
+                  className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 dark:border-slate-700 dark:bg-slate-800"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3 text-xs">
+              <div>
+                <label className="font-bold text-slate-700 dark:text-slate-300">
+                  Free Daily Limit (0 = Pro only)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={500}
+                  value={sovDraft.freeDailyLimit}
+                  onChange={(e) => setSovDraft({ ...sovDraft, freeDailyLimit: Number(e.target.value) })}
+                  className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 dark:border-slate-700 dark:bg-slate-800"
+                />
+              </div>
+              <div>
+                <label className="font-bold text-slate-700 dark:text-slate-300">
+                  Pro Daily Limit (when capped)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={1000}
+                  disabled={sovDraft.unlimitedForPro}
+                  value={sovDraft.premiumDailyLimit}
+                  onChange={(e) => setSovDraft({ ...sovDraft, premiumDailyLimit: Number(e.target.value) })}
+                  className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 disabled:opacity-45 dark:border-slate-700 dark:bg-slate-800"
+                />
+              </div>
+              <div className="flex items-end pb-2">
+                <label className="flex items-center gap-2 font-bold text-slate-700 dark:text-slate-200">
+                  <input
+                    type="checkbox"
+                    checked={sovDraft.unlimitedForPro}
+                    onChange={(e) => setSovDraft({ ...sovDraft, unlimitedForPro: e.target.checked })}
+                    className="h-4 w-4 accent-cyan-500"
+                  />
+                  Unlimited Daily Analysis for Pro
+                </label>
+              </div>
+            </div>
+
+            {/* Free vs Pro Feature Toggles */}
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 text-xs">
+              {(
+                [
+                  { key: 'freeFeatures', title: 'Free Learner Features' },
+                  { key: 'premiumFeatures', title: 'Pro Subscriber Features' },
+                ] as const
+              ).map((group) => (
+                <div
+                  key={group.key}
+                  className="rounded-2xl border border-slate-200 bg-slate-50 p-4 space-y-2 dark:border-slate-800 dark:bg-slate-950/60"
+                >
+                  <p className="font-black text-slate-900 dark:text-white">{group.title}</p>
+                  {(
+                    [
+                      ['moveByMove', 'Move-by-Move 8-Tier Classification'],
+                      ['positionInsights', 'Current Position Insights'],
+                      ['recommendedMoves', 'Recommended Moves & Preview'],
+                      ['keyMoments', 'Mistake & Opportunity Key Moments'],
+                      ['teachMe', 'Teach Me Coaching Mode'],
+                    ] as Array<[keyof SovereignAnalysisTierFeatures, string]>
+                  ).map(([featKey, featLabel]) => (
+                    <label
+                      key={featKey}
+                      className="flex items-center justify-between gap-2 text-slate-700 dark:text-slate-300"
+                    >
+                      <span>{featLabel}</span>
+                      <input
+                        type="checkbox"
+                        checked={sovDraft[group.key][featKey]}
+                        onChange={(e) =>
+                          setSovDraft({
+                            ...sovDraft,
+                            [group.key]: {
+                              ...sovDraft[group.key],
+                              [featKey]: e.target.checked,
+                            },
+                          })
+                        }
+                        className="h-4 w-4 accent-cyan-500"
+                      />
+                    </label>
+                  ))}
+                </div>
+              ))}
+            </div>
+
+            <button
+              type="submit"
+              disabled={savingSov}
+              className="flex items-center gap-1.5 rounded-xl bg-cyan-600 px-5 py-2.5 text-xs font-black text-white shadow hover:bg-cyan-500 disabled:opacity-50"
+            >
+              <Save className="h-4 w-4" />
+              <span>{savingSov ? 'Saving...' : 'Save Analysis Controls'}</span>
+            </button>
+          </form>
+
+          {/* Usage & Performance Metrics */}
+          {sovData && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+                <div className="rounded-2xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900">
+                  <p className="text-[10px] font-bold uppercase text-slate-400">Total Runs</p>
+                  <p className="mt-1 text-lg font-black tabular-nums">{sovData.metrics.totalAnalyses}</p>
+                </div>
+                <div className="rounded-2xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900">
+                  <p className="text-[10px] font-bold uppercase text-slate-400">Today</p>
+                  <p className="mt-1 text-lg font-black tabular-nums text-cyan-500">{sovData.metrics.analysesToday}</p>
+                </div>
+                <div className="rounded-2xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900">
+                  <p className="text-[10px] font-bold uppercase text-slate-400">Unique Users</p>
+                  <p className="mt-1 text-lg font-black tabular-nums">{sovData.metrics.uniquePlayers}</p>
+                </div>
+                <div className="rounded-2xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900">
+                  <p className="text-[10px] font-bold uppercase text-slate-400">Avg Latency</p>
+                  <p className="mt-1 text-lg font-black tabular-nums">{sovData.metrics.avgDurationMs} ms</p>
+                </div>
+                <div className="rounded-2xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900">
+                  <p className="text-[10px] font-bold uppercase text-slate-400">Avg Plies</p>
+                  <p className="mt-1 text-lg font-black tabular-nums">{sovData.metrics.avgMovesAnalyzed}</p>
+                </div>
+                <div className="rounded-2xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900">
+                  <p className="text-[10px] font-bold uppercase text-slate-400">Free / Pro / Adm</p>
+                  <p className="mt-1 text-sm font-black tabular-nums">
+                    {sovData.metrics.freeCount} / {sovData.metrics.proCount} / {sovData.metrics.adminCount}
+                  </p>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto rounded-3xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+                <h4 className="mb-3 flex items-center gap-2 text-xs font-black uppercase tracking-wider text-slate-700 dark:text-slate-200">
+                  <Lightbulb className="h-4 w-4 text-amber-500" /> Recent Analysis Sessions
+                </h4>
+                {sovData.recentLogs.length === 0 ? (
+                  <p className="text-xs text-slate-500">No Sovereign Gauntlet analyses recorded yet.</p>
+                ) : (
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-slate-200 text-slate-500 dark:border-slate-700">
+                      <tr>
+                        <th className="py-2 pr-3">Player</th>
+                        <th className="py-2 pr-3">Trial</th>
+                        <th className="py-2 pr-3">Tier</th>
+                        <th className="py-2 pr-3">Plies</th>
+                        <th className="py-2 pr-3">Depth</th>
+                        <th className="py-2 pr-3">Latency</th>
+                        <th className="py-2">Date</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {sovData.recentLogs.map((log) => (
+                        <tr key={log.id}>
+                          <td className="py-2 pr-3">
+                            <span className="font-bold">{log.userName}</span>
+                            {log.userEmail && (
+                              <span className="block text-[10px] text-slate-400">{log.userEmail}</span>
+                            )}
+                          </td>
+                          <td className="py-2 pr-3 font-mono text-[11px]">{log.levelId}</td>
+                          <td className="py-2 pr-3 uppercase font-bold text-cyan-500">{log.tier}</td>
+                          <td className="py-2 pr-3 tabular-nums">{log.movesAnalyzed}</td>
+                          <td className="py-2 pr-3 tabular-nums">D{log.depthUsed}</td>
+                          <td className="py-2 pr-3 tabular-nums">{log.durationMs} ms</td>
+                          <td className="py-2 text-slate-400">
+                            {new Date(log.createdAt).toLocaleString()}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       )}
 

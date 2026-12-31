@@ -1,6 +1,7 @@
 import { Chess } from 'chess.js';
 import type { Opening, VariationLine } from './types.ts';
 import { EXTRA_OPENINGS } from './extraOpenings.ts';
+import { RARE_ADVANCED_OPENINGS } from './rareAdvancedOpenings.ts';
 
 export function validateMoves(sans: string[], startFen?: string): { valid: boolean; error?: string; fens: string[] } {
   const chess = startFen ? new Chess(startFen) : new Chess();
@@ -662,6 +663,7 @@ export const INITIAL_OPENINGS: Opening[] = [
     ],
   },
   ...EXTRA_OPENINGS,
+  ...RARE_ADVANCED_OPENINGS,
 ];
 
 // Validate all seeded openings with chess.js at import time (filters none, logs in dev if invalid)

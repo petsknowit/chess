@@ -3,11 +3,13 @@ import type { OpeningBreakdown, PlayingStyleProfile } from './types.ts';
 import { BREAKDOWNS_A } from './breakdownsA.ts';
 import { BREAKDOWNS_B } from './breakdownsB.ts';
 import { BREAKDOWNS_C } from './breakdownsC.ts';
+import { RARE_ADVANCED_BREAKDOWNS } from './rareAdvancedBreakdowns.ts';
 
 export const OPENING_BREAKDOWNS: Record<string, OpeningBreakdown> = {
   ...BREAKDOWNS_A,
   ...BREAKDOWNS_B,
   ...BREAKDOWNS_C,
+  ...RARE_ADVANCED_BREAKDOWNS,
 };
 
 export function getOpeningBreakdown(openingId: string): OpeningBreakdown | null {

@@ -11,12 +11,23 @@ import {
 } from './endgameWorldData.ts';
 import type {
   AcademyUser,
+  AdventureLearningContent,
+  AdventureStarRulesOverride,
+  AdventureSubChallenge,
+  AdventureWorldVisualConfig,
   EndgameAiDifficulty,
   EndgameBriefing,
   EndgameDifficultyRank,
   EndgamePostGameNotes,
   EndgameStarRules,
+  SovereignAnalysisAccessInfo,
+  SovereignAnalysisConfig,
 } from '../chess/types.ts';
+import {
+  DEFAULT_WORLD_VISUAL_CONFIG,
+  getActiveAdventureMultipliers,
+  initAdventureControlDb,
+} from './adventureControlDb.ts';
 
 export type CustomizationType = 'avatar' | 'frame' | 'title' | 'theme_preset' | 'piece_style' | 'sound';
 export type ItemRarity = 'common' | 'rare' | 'epic' | 'legendary';
@@ -63,6 +74,24 @@ export interface AdventureWorld {
   isPremium: boolean;
   isPublished: boolean;
   sortOrder: number;
+  icon?: string;
+  difficultyLevel?: string;
+  recommendedSkill?: string;
+  introTitle?: string;
+  introBody?: string;
+  introImage?: string;
+  completionRewardXp?: number;
+  completionRewardPoints?: number;
+  unlockType?: string;
+  pointsCost?: number;
+  requiredXp?: number;
+  requiredAchievementId?: string | null;
+  prereqWorldId?: string | null;
+  isSecret?: boolean;
+  isActive?: boolean;
+  startsAt?: string | null;
+  endsAt?: string | null;
+  visualConfig?: AdventureWorldVisualConfig;
   levelsCount?: number;
   userStars?: number;
   userCompletedCount?: number;
@@ -89,12 +118,29 @@ export interface AdventureLevel {
   unlockItemId?: string | null;
   sortOrder: number;
   playMode?: 'puzzle' | 'ai_game';
+  levelType?: string;
   difficultyRank?: EndgameDifficultyRank | '';
+  difficultyTier?: string;
   aiDifficulty?: EndgameAiDifficulty | '';
+  aiStyle?: string;
+  aiDepthOverride?: number;
+  aiThinkMs?: number;
   objectiveType?: 'win' | 'defend';
+  timeLimitSec?: number;
+  moveLimit?: number;
+  mistakeAllowance?: number;
   isPublished?: boolean;
+  isHidden?: boolean;
+  isBonus?: boolean;
+  completionMessage?: string;
+  tutorialText?: string;
   briefing?: EndgameBriefing | null;
   postgame?: EndgamePostGameNotes | null;
+  starRulesOverride?: AdventureStarRulesOverride;
+  unlockConditions?: { requiredLevelIds: string[]; requiredStars: number; manualOnly: boolean };
+  subChallenges?: AdventureSubChallenge[];
+  learningContent?: AdventureLearningContent;
+  accessOverride?: 'grant' | 'revoke' | null;
   userStars?: number;
   userScore?: number;
   userCompleted?: boolean;
@@ -112,7 +158,32 @@ export interface Phase3Config {
   endgameWorldEnabled: boolean;
   endgameWorldRequiredStars: number;
   endgameStarRules: EndgameStarRules;
+  sovereignAnalysis: SovereignAnalysisConfig;
 }
+
+export const DEFAULT_SOVEREIGN_ANALYSIS_CONFIG: SovereignAnalysisConfig = {
+  enabled: true,
+  analysisDepth: 2,
+  engineStrength: 'master',
+  recommendedMovesCount: 3,
+  freeDailyLimit: 5,
+  unlimitedForPro: true,
+  premiumDailyLimit: 50,
+  freeFeatures: {
+    moveByMove: true,
+    positionInsights: true,
+    recommendedMoves: true,
+    keyMoments: true,
+    teachMe: true,
+  },
+  premiumFeatures: {
+    moveByMove: true,
+    positionInsights: true,
+    recommendedMoves: true,
+    keyMoments: true,
+    teachMe: true,
+  },
+};
 
 export const DEFAULT_PHASE3_CONFIG: Phase3Config = {
   adventureModeEnabled: true,
@@ -126,16 +197,30 @@ export const DEFAULT_PHASE3_CONFIG: Phase3Config = {
   endgameWorldEnabled: true,
   endgameWorldRequiredStars: 25,
   endgameStarRules: { ...ENDGAME_DEFAULT_STAR_RULES },
+  sovereignAnalysis: { ...DEFAULT_SOVEREIGN_ANALYSIS_CONFIG },
 };
 
 export function getPhase3Config(): Phase3Config {
   const saved = getSetting<Partial<Phase3Config>>('phase3_config', {});
+  const savedAnalysis: Partial<SovereignAnalysisConfig> = saved.sovereignAnalysis || {};
   return {
     ...DEFAULT_PHASE3_CONFIG,
     ...saved,
     endgameStarRules: {
       ...ENDGAME_DEFAULT_STAR_RULES,
       ...(saved.endgameStarRules || {}),
+    },
+    sovereignAnalysis: {
+      ...DEFAULT_SOVEREIGN_ANALYSIS_CONFIG,
+      ...savedAnalysis,
+      freeFeatures: {
+        ...DEFAULT_SOVEREIGN_ANALYSIS_CONFIG.freeFeatures,
+        ...(savedAnalysis.freeFeatures || {}),
+      },
+      premiumFeatures: {
+        ...DEFAULT_SOVEREIGN_ANALYSIS_CONFIG.premiumFeatures,
+        ...(savedAnalysis.premiumFeatures || {}),
+      },
     },
   };
 }
@@ -293,7 +378,22 @@ export function initPhase3Db(): void {
   `);
   runSql('CREATE INDEX IF NOT EXISTS idx_adv_attempts_world ON adventure_attempt_logs(world_id, level_id, created_at)');
 
+  runSql(`
+    CREATE TABLE IF NOT EXISTS sovereign_analysis_logs (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      level_id TEXT NOT NULL,
+      moves_analyzed INTEGER NOT NULL DEFAULT 0,
+      depth_used INTEGER NOT NULL DEFAULT 2,
+      duration_ms INTEGER NOT NULL DEFAULT 0,
+      tier TEXT NOT NULL DEFAULT 'free',
+      created_at TEXT NOT NULL
+    )
+  `);
+  runSql('CREATE INDEX IF NOT EXISTS idx_sov_analysis_user_day ON sovereign_analysis_logs(user_id, created_at)');
+
   seedPhase3Defaults();
+  initAdventureControlDb();
 }
 
 function ensureAdventureLevelColumns(): void {
@@ -2493,21 +2593,29 @@ export function getAdventureWorldsForUser(
     isAdminUser || includeDisabled
       ? 'SELECT * FROM adventure_worlds ORDER BY sort_order ASC, world_number ASC'
       : 'SELECT * FROM adventure_worlds WHERE is_published = 1 ORDER BY sort_order ASC, world_number ASC';
-  const worlds = queryAll<{
-    id: string;
-    world_number: number;
-    title: string;
-    subtitle: string;
-    description: string;
-    theme_color: string;
-    banner_image: string;
-    required_stars: number;
-    is_premium: number;
-    is_published: number;
-    sort_order: number;
-  }>(worldsQuery);
+  const worlds = queryAll<Record<string, unknown>>(worldsQuery);
 
   const userStarsTotal = userId ? getUserTotalAdventureStars(userId) : 0;
+  const userRow = userId
+    ? queryOne<{ xp: number; state_json: string }>('SELECT xp, state_json FROM academy_users WHERE id = ?', [userId])
+    : null;
+  const userXpTotal = userRow?.xp || 0;
+  const userUnlockedAchievements = new Set<string>();
+  if (userId && userRow?.state_json) {
+    try {
+      const parsed = JSON.parse(userRow.state_json) as { achievements?: Array<{ id: string; unlocked: boolean }> };
+      for (const a of parsed.achievements || []) {
+        if (a.unlocked) userUnlockedAchievements.add(a.id);
+      }
+    } catch {
+      // ignore
+    }
+    const customAch = queryAll<{ achievement_id: string }>(
+      'SELECT achievement_id FROM adventure_user_custom_achievements WHERE user_id = ?',
+      [userId]
+    );
+    for (const c of customAch) userUnlockedAchievements.add(c.achievement_id);
+  }
   const config = getPhase3Config();
 
   const userClearedZenith = userId
@@ -2557,19 +2665,46 @@ export function getAdventureWorldsForUser(
     }
   }
 
+  const completedWorldsSet = new Set<string>();
+  if (userId) {
+    for (const wItem of worlds) {
+      const wId = String(wItem.id);
+      const totalL =
+        queryOne<{ c: number }>(
+          'SELECT COUNT(*) as c FROM adventure_levels WHERE world_id = ? AND COALESCE(is_published, 1) = 1',
+          [wId]
+        )?.c || 0;
+      const doneL =
+        queryOne<{ c: number }>(
+          'SELECT COUNT(DISTINCT level_id) as c FROM adventure_progress WHERE user_id = ? AND world_id = ? AND stars > 0',
+          [userId, wId]
+        )?.c || 0;
+      if (totalL > 0 && doneL >= totalL) completedWorldsSet.add(wId);
+    }
+  }
+
   let prevWorldCompleted = true;
+  const nowMs = Date.now();
 
   const mapped: AdventureWorld[] = [];
   for (const w of worlds) {
-    if (w.id === ENDGAME_WORLD_ID && !config.endgameWorldEnabled && !includeDisabled && !isAdminUser) {
-      continue;
+    const worldId = String(w.id);
+    const isActive = w.is_active === undefined || w.is_active === null ? true : Boolean(w.is_active);
+    const startsAt = w.starts_at ? String(w.starts_at) : null;
+    const endsAt = w.ends_at ? String(w.ends_at) : null;
+
+    if (!isAdminUser && !includeDisabled) {
+      if (!isActive) continue;
+      if (startsAt && new Date(startsAt).getTime() > nowMs) continue;
+      if (endsAt && new Date(endsAt).getTime() < nowMs) continue;
+      if (worldId === ENDGAME_WORLD_ID && !config.endgameWorldEnabled) continue;
     }
 
     const levelStats = queryOne<{ count: number }>(
       isAdminUser || includeDisabled
         ? 'SELECT COUNT(*) as count FROM adventure_levels WHERE world_id = ?'
         : 'SELECT COUNT(*) as count FROM adventure_levels WHERE world_id = ? AND COALESCE(is_published, 1) = 1',
-      [w.id]
+      [worldId]
     );
 
     let userStars = 0;
@@ -2577,55 +2712,105 @@ export function getAdventureWorldsForUser(
     if (userId) {
       const prog = queryOne<{ stars: number; comp: number }>(
         'SELECT SUM(stars) as stars, COUNT(*) as comp FROM adventure_progress WHERE user_id = ? AND world_id = ? AND stars > 0',
-        [userId, w.id]
+        [userId, worldId]
       );
       userStars = prog?.stars || 0;
       userCompletedCount = prog?.comp || 0;
     }
 
+    const worldNumber = Number(w.world_number || 1);
+    const isPremium = Boolean(w.is_premium);
+    const unlockType = String(w.unlock_type || 'sequential');
+    const requiredXp = Number(w.required_xp || 0);
+    const requiredAch = w.required_achievement_id ? String(w.required_achievement_id) : null;
+    const prereqWorldId = w.prereq_world_id ? String(w.prereq_world_id) : null;
     const effectiveReqStars =
-      w.id === ENDGAME_WORLD_ID ? config.endgameWorldRequiredStars : w.required_stars;
+      worldId === ENDGAME_WORLD_ID ? config.endgameWorldRequiredStars : Number(w.required_stars || 0);
     const meetsStars = userStarsTotal >= effectiveReqStars;
-    const meetsPremium = !w.is_premium || isPremiumUser || w.world_number <= config.freeWorldsLimit;
+    const meetsPremium = !isPremium || isPremiumUser || worldNumber <= config.freeWorldsLimit;
+    const meetsXp = requiredXp <= 0 || userXpTotal >= requiredXp;
+    const meetsAch = !requiredAch || userUnlockedAchievements.has(requiredAch);
+    const meetsPrereq = !prereqWorldId || completedWorldsSet.has(prereqWorldId);
 
     let isUnlocked = false;
     if (isAdminUser) {
       isUnlocked = true;
-    } else if (w.world_number === 1) {
+    } else if (unlockType === 'manual') {
+      isUnlocked = false;
+    } else if (unlockType === 'free') {
+      isUnlocked = meetsPrereq && meetsXp && meetsAch && meetsStars;
+    } else if (unlockType === 'premium') {
+      isUnlocked = isPremiumUser && meetsPrereq;
+    } else if (unlockType === 'xp') {
+      isUnlocked = meetsXp && meetsPrereq && meetsPremium;
+    } else if (unlockType === 'achievement') {
+      isUnlocked = meetsAch && meetsPrereq && meetsPremium;
+    } else if (worldNumber === 1) {
       isUnlocked = true;
-    } else if (w.id === 'world_space_chess' || w.world_number === 7) {
+    } else if (worldId === 'world_space_chess' || worldNumber === 7) {
       isUnlocked = userClearedZenith || isPremiumUser || meetsStars || userStarsTotal >= 20;
-    } else if (w.id === ENDGAME_WORLD_ID || w.world_number === 8) {
+    } else if (worldId === ENDGAME_WORLD_ID || worldNumber === 8) {
       isUnlocked =
         (meetsStars || userClearedSpaceChess || userClearedZenith || isPremiumUser) &&
-        meetsPremium;
-    } else if (w.id === SOVEREIGN_GAUNTLET_WORLD_ID || w.world_number === 9) {
-      // Final world unlocks strictly after completing Endgame World (unless granted manually by admin)
+        meetsPremium &&
+        meetsPrereq;
+    } else if (worldId === SOVEREIGN_GAUNTLET_WORLD_ID || worldNumber === 9) {
       isUnlocked = userCompletedEndgameWorld;
     } else {
-      isUnlocked = (meetsStars || prevWorldCompleted || isPremiumUser) && meetsPremium;
+      isUnlocked = (meetsStars || prevWorldCompleted || isPremiumUser) && meetsPremium && meetsPrereq && meetsXp && meetsAch;
     }
 
-    const accessOverride = overrides.get(w.id) ?? null;
+    const accessOverride = overrides.get(worldId) ?? null;
     if (!isAdminUser) {
       if (accessOverride === 'grant') isUnlocked = true;
       if (accessOverride === 'revoke') isUnlocked = false;
     }
 
+    // Secret worlds hidden until unlocked unless admin or user already has override/progress
+    if (Boolean(w.is_secret) && !isUnlocked && !isAdminUser && !includeDisabled) {
+      continue;
+    }
+
     prevWorldCompleted = userCompletedCount >= (levelStats?.count || 1);
 
+    let parsedVis = { ...DEFAULT_WORLD_VISUAL_CONFIG };
+    try {
+      const v = JSON.parse(String(w.visual_config_json || '{}'));
+      parsedVis = { ...DEFAULT_WORLD_VISUAL_CONFIG, ...v };
+    } catch {
+      // keep default
+    }
+
     mapped.push({
-      id: w.id,
-      worldNumber: w.world_number,
-      title: w.title,
-      subtitle: w.subtitle,
-      description: w.description,
-      themeColor: w.theme_color,
-      bannerImage: w.banner_image,
+      id: worldId,
+      worldNumber,
+      title: String(w.title),
+      subtitle: String(w.subtitle || ''),
+      description: String(w.description || ''),
+      themeColor: String(w.theme_color || '#10B981'),
+      bannerImage: String(w.banner_image || ''),
       requiredStars: effectiveReqStars,
-      isPremium: Boolean(w.is_premium),
+      isPremium,
       isPublished: Boolean(w.is_published),
-      sortOrder: w.sort_order,
+      sortOrder: Number(w.sort_order || 0),
+      icon: String(w.icon || 'Compass'),
+      difficultyLevel: String(w.difficulty_level || 'Progressive'),
+      recommendedSkill: String(w.recommended_skill || 'All Levels'),
+      introTitle: String(w.intro_title || ''),
+      introBody: String(w.intro_body || ''),
+      introImage: String(w.intro_image || ''),
+      completionRewardXp: Number(w.completion_reward_xp ?? 150),
+      completionRewardPoints: Number(w.completion_reward_points ?? 75),
+      unlockType,
+      pointsCost: Number(w.points_cost ?? 0),
+      requiredXp,
+      requiredAchievementId: requiredAch,
+      prereqWorldId,
+      isSecret: Boolean(w.is_secret),
+      isActive,
+      startsAt,
+      endsAt,
+      visualConfig: parsedVis,
       levelsCount: levelStats?.count || 0,
       userStars,
       userCompletedCount,
@@ -2643,37 +2828,13 @@ export function getAdventureLevelsForWorld(
   includeUnpublished = false
 ): AdventureLevel[] {
   const publishFilter = includeUnpublished ? '' : 'AND COALESCE(is_published, 1) = 1';
-  const levels = queryAll<{
-    id: string;
-    world_id: string;
-    level_number: number;
-    title: string;
-    concept: string;
-    lore: string;
-    learning_objective: string;
-    fen_start: string;
-    player_color: string;
-    solution_moves_json: string;
-    acceptable_lines_json: string;
-    hints_json: string;
-    explanation: string;
-    xp_reward: number;
-    points_reward: number;
-    unlock_item_id: string | null;
-    sort_order: number;
-    play_mode?: string;
-    difficulty_rank?: string;
-    ai_difficulty?: string;
-    objective_type?: string;
-    is_published?: number;
-    briefing_json?: string;
-    postgame_json?: string;
-  }>(
+  const levels = queryAll<Record<string, unknown>>(
     `SELECT * FROM adventure_levels WHERE world_id = ? ${publishFilter} ORDER BY sort_order ASC, level_number ASC`,
     [worldId]
   );
 
   const userProgressMap = new Map<string, { stars: number; score: number }>();
+  const levelOverrideMap = new Map<string, 'grant' | 'revoke'>();
   if (userId) {
     const progs = queryAll<{ level_id: string; stars: number; score: number }>(
       'SELECT level_id, stars, score FROM adventure_progress WHERE user_id = ? AND world_id = ?',
@@ -2682,50 +2843,111 @@ export function getAdventureLevelsForWorld(
     for (const p of progs) {
       userProgressMap.set(p.level_id, { stars: p.stars, score: p.score });
     }
+    const loRows = queryAll<{ level_id: string; access_mode: string }>(
+      'SELECT level_id, access_mode FROM adventure_level_access_overrides WHERE user_id = ?',
+      [userId]
+    );
+    for (const lo of loRows) {
+      if (lo.access_mode === 'grant' || lo.access_mode === 'revoke') {
+        levelOverrideMap.set(lo.level_id, lo.access_mode);
+      }
+    }
   }
 
   return levels.map((lvl) => {
-    const prog = userProgressMap.get(lvl.id);
+    const id = String(lvl.id);
+    const prog = userProgressMap.get(id);
     let briefing: EndgameBriefing | null = null;
     let postgame: EndgamePostGameNotes | null = null;
     try {
-      const parsedB = JSON.parse(lvl.briefing_json || '{}');
+      const parsedB = JSON.parse(String(lvl.briefing_json || '{}'));
       if (parsedB && parsedB.endgameType) briefing = parsedB as EndgameBriefing;
     } catch {
       briefing = null;
     }
     try {
-      const parsedP = JSON.parse(lvl.postgame_json || '{}');
+      const parsedP = JSON.parse(String(lvl.postgame_json || '{}'));
       if (parsedP && parsedP.goodPlayNote) postgame = parsedP as EndgamePostGameNotes;
     } catch {
       postgame = null;
     }
+    let starRulesOverride: AdventureStarRulesOverride | undefined;
+    try {
+      const s = JSON.parse(String(lvl.star_rules_json || '{}'));
+      if (s && s.enabled) starRulesOverride = s as AdventureStarRulesOverride;
+    } catch {
+      starRulesOverride = undefined;
+    }
+    let unlockConditions: { requiredLevelIds: string[]; requiredStars: number; manualOnly: boolean } | undefined;
+    try {
+      const u = JSON.parse(String(lvl.unlock_conditions_json || '{}'));
+      if (u && (u.requiredLevelIds?.length || u.requiredStars || u.manualOnly)) {
+        unlockConditions = {
+          requiredLevelIds: u.requiredLevelIds || [],
+          requiredStars: u.requiredStars || 0,
+          manualOnly: Boolean(u.manualOnly),
+        };
+      }
+    } catch {
+      unlockConditions = undefined;
+    }
+    let subChallenges: AdventureSubChallenge[] = [];
+    try {
+      const sc = JSON.parse(String(lvl.sub_challenges_json || '[]'));
+      if (Array.isArray(sc)) subChallenges = sc;
+    } catch {
+      subChallenges = [];
+    }
+    let learningContent: AdventureLearningContent | undefined;
+    try {
+      const lc = JSON.parse(String(lvl.learning_content_json || '{}'));
+      if (lc && Object.keys(lc).length > 0) learningContent = lc as AdventureLearningContent;
+    } catch {
+      learningContent = undefined;
+    }
 
     return {
-      id: lvl.id,
-      worldId: lvl.world_id,
-      levelNumber: lvl.level_number,
-      title: lvl.title,
-      concept: lvl.concept,
-      lore: lvl.lore,
-      learningObjective: lvl.learning_objective,
-      fenStart: lvl.fen_start,
+      id,
+      worldId: String(lvl.world_id),
+      levelNumber: Number(lvl.level_number || 1),
+      title: String(lvl.title),
+      concept: String(lvl.concept || ''),
+      lore: String(lvl.lore || ''),
+      learningObjective: String(lvl.learning_objective || ''),
+      fenStart: String(lvl.fen_start),
       playerColor: (lvl.player_color === 'b' ? 'b' : 'w') as 'w' | 'b',
-      solutionMoves: JSON.parse(lvl.solution_moves_json || '[]'),
-      acceptableLines: JSON.parse(lvl.acceptable_lines_json || '[]'),
-      hints: JSON.parse(lvl.hints_json || '[]'),
-      explanation: lvl.explanation,
-      xpReward: lvl.xp_reward,
-      pointsReward: lvl.points_reward,
-      unlockItemId: lvl.unlock_item_id,
-      sortOrder: lvl.sort_order,
+      solutionMoves: JSON.parse(String(lvl.solution_moves_json || '[]')),
+      acceptableLines: JSON.parse(String(lvl.acceptable_lines_json || '[]')),
+      hints: JSON.parse(String(lvl.hints_json || '[]')),
+      explanation: String(lvl.explanation || ''),
+      xpReward: Number(lvl.xp_reward ?? 35),
+      pointsReward: Number(lvl.points_reward ?? 15),
+      unlockItemId: lvl.unlock_item_id ? String(lvl.unlock_item_id) : null,
+      sortOrder: Number(lvl.sort_order ?? 0),
       playMode: (lvl.play_mode === 'ai_game' ? 'ai_game' : 'puzzle') as 'puzzle' | 'ai_game',
+      levelType: String(lvl.level_type || ''),
       difficultyRank: (lvl.difficulty_rank || '') as EndgameDifficultyRank | '',
+      difficultyTier: String(lvl.difficulty_tier || ''),
       aiDifficulty: (lvl.ai_difficulty || '') as EndgameAiDifficulty | '',
+      aiStyle: String(lvl.ai_style || 'balanced'),
+      aiDepthOverride: Number(lvl.ai_depth_override ?? 0),
+      aiThinkMs: Number(lvl.ai_think_ms ?? 450),
       objectiveType: (lvl.objective_type === 'defend' ? 'defend' : 'win') as 'win' | 'defend',
+      timeLimitSec: Number(lvl.time_limit_sec ?? 0),
+      moveLimit: Number(lvl.move_limit ?? 0),
+      mistakeAllowance: Number(lvl.mistake_allowance ?? 3),
       isPublished: lvl.is_published !== 0,
+      isHidden: Boolean(lvl.is_hidden),
+      isBonus: Boolean(lvl.is_bonus),
+      completionMessage: String(lvl.completion_message || ''),
+      tutorialText: String(lvl.tutorial_text || ''),
       briefing,
       postgame,
+      starRulesOverride,
+      unlockConditions,
+      subChallenges,
+      learningContent,
+      accessOverride: levelOverrideMap.get(id) ?? null,
       userStars: prog?.stars ?? 0,
       userScore: prog?.score ?? 0,
       userCompleted: (prog?.stars ?? 0) > 0,
@@ -2751,6 +2973,7 @@ export function recordAdventureLevelAttempt(input: {
   hintsUsed: number;
   movesTaken: number;
   accuracy?: number;
+  durationSec?: number;
 }): {
   isFirstCompletion: boolean;
   improvedStars: number;
@@ -2779,13 +3002,15 @@ export function recordAdventureLevelAttempt(input: {
   let pointsAwarded = 0;
   let unlockedItemName: string | null = null;
 
+  const mults = getActiveAdventureMultipliers(input.worldId);
+
   if (isFirstCompletion) {
-    xpAwarded += level?.xp_reward || config.levelCompletionXpBonus;
-    pointsAwarded += level?.points_reward || config.levelCompletionPointsBonus;
+    xpAwarded += Math.round((level?.xp_reward || config.levelCompletionXpBonus) * mults.xpMultiplier);
+    pointsAwarded += Math.round((level?.points_reward || config.levelCompletionPointsBonus) * mults.pointsMultiplier);
   }
   if (input.starsEarned === 3 && prevStars < 3) {
-    xpAwarded += config.threeStarBonusXp;
-    pointsAwarded += config.threeStarBonusPoints;
+    xpAwarded += Math.round(config.threeStarBonusXp * mults.xpMultiplier);
+    pointsAwarded += Math.round(config.threeStarBonusPoints * mults.pointsMultiplier);
   }
 
   // Update or insert progress
@@ -2797,13 +3022,15 @@ export function recordAdventureLevelAttempt(input: {
 
   runSql(
     `INSERT INTO adventure_progress (
-      id, user_id, world_id, level_id, stars, score, hints_used, moves_taken, completed_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      id, user_id, world_id, level_id, stars, score, hints_used, moves_taken, duration_sec, completed_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(user_id, level_id) DO UPDATE SET
       stars = MAX(stars, excluded.stars),
       score = MAX(score, excluded.score),
       hints_used = MIN(hints_used, excluded.hints_used),
       moves_taken = MIN(moves_taken, excluded.moves_taken),
+      duration_sec = CASE WHEN excluded.duration_sec > 0 AND (duration_sec = 0 OR excluded.duration_sec < duration_sec) THEN excluded.duration_sec ELSE duration_sec END,
+      attempts_count = COALESCE(attempts_count, 1) + 1,
       completed_at = excluded.completed_at`,
     [
       `adv_${input.userId}_${input.levelId}`,
@@ -2814,6 +3041,7 @@ export function recordAdventureLevelAttempt(input: {
       calcScore,
       input.hintsUsed,
       input.movesTaken,
+      Math.max(0, Math.round(input.durationSec || 0)),
       now,
     ]
   );
@@ -2907,12 +3135,14 @@ export function logAdventureAttempt(input: {
   accuracy: number;
   hintsUsed: number;
   movesTaken: number;
+  durationSec?: number;
+  abandoned?: boolean;
 }): void {
   const id = `att_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   runSql(
     `INSERT INTO adventure_attempt_logs (
-      id, user_id, world_id, level_id, ai_difficulty, outcome, stars, accuracy, hints_used, moves_taken, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      id, user_id, world_id, level_id, ai_difficulty, outcome, stars, accuracy, hints_used, moves_taken, duration_sec, abandoned, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       id,
       input.userId,
@@ -2924,6 +3154,8 @@ export function logAdventureAttempt(input: {
       Math.max(0, Math.min(100, Math.round(input.accuracy))),
       Math.max(0, input.hintsUsed),
       Math.max(0, input.movesTaken),
+      Math.max(0, Math.round(input.durationSec || 0)),
+      input.abandoned ? 1 : 0,
       new Date().toISOString(),
     ]
   );
@@ -3338,3 +3570,219 @@ export function resetUserEndgameWorldProgress(
     }
   }
 }
+
+export function getSovereignAnalysisAccessForUser(
+  userId: string | null,
+  role: 'learner' | 'admin' | null | undefined,
+  isPremium: boolean
+): SovereignAnalysisAccessInfo {
+  const config = getPhase3Config().sovereignAnalysis;
+  const isAdminUser = role === 'admin';
+  const todayPrefix = new Date().toISOString().slice(0, 10);
+  const usedRow = userId
+    ? queryOne<{ c: number }>(
+        'SELECT COUNT(*) as c FROM sovereign_analysis_logs WHERE user_id = ? AND created_at >= ?',
+        [userId, `${todayPrefix}T00:00:00`]
+      )
+    : { c: 0 };
+  const usedToday = usedRow?.c || 0;
+
+  if (isAdminUser) {
+    return {
+      config,
+      tier: 'admin',
+      allowed: true,
+      usedToday,
+      dailyLimit: null,
+      remainingToday: null,
+      features: {
+        moveByMove: true,
+        positionInsights: true,
+        recommendedMoves: true,
+        keyMoments: true,
+        teachMe: true,
+      },
+    };
+  }
+
+  if (!config.enabled) {
+    return {
+      config,
+      tier: isPremium ? 'pro' : userId ? 'free' : 'guest',
+      allowed: false,
+      reason: 'Game analysis is currently disabled by an administrator.',
+      usedToday,
+      dailyLimit: 0,
+      remainingToday: 0,
+      features: isPremium ? config.premiumFeatures : config.freeFeatures,
+    };
+  }
+
+  if (isPremium) {
+    const dailyLimit = config.unlimitedForPro ? null : Math.max(0, config.premiumDailyLimit);
+    const remainingToday = dailyLimit === null ? null : Math.max(0, dailyLimit - usedToday);
+    const allowed = remainingToday === null || remainingToday > 0;
+    return {
+      config,
+      tier: 'pro',
+      allowed,
+      reason: allowed ? undefined : `Daily Pro analysis limit reached (${dailyLimit}/day).`,
+      usedToday,
+      dailyLimit,
+      remainingToday,
+      features: config.premiumFeatures,
+    };
+  }
+
+  const freeLimit = Math.max(0, config.freeDailyLimit);
+  const remainingToday = Math.max(0, freeLimit - usedToday);
+  const allowed = freeLimit > 0 && remainingToday > 0;
+  return {
+    config,
+    tier: userId ? 'free' : 'guest',
+    allowed,
+    reason:
+      freeLimit === 0
+        ? 'Sovereign Gauntlet game analysis requires a Pro subscription.'
+        : allowed
+          ? undefined
+          : `Free daily analysis limit reached (${freeLimit}/day). Upgrade to Pro for expanded access.`,
+    usedToday,
+    dailyLimit: freeLimit,
+    remainingToday,
+    features: config.freeFeatures,
+  };
+}
+
+export function recordSovereignAnalysisUsage(params: {
+  userId: string;
+  role: 'learner' | 'admin' | null | undefined;
+  isPremium: boolean;
+  levelId: string;
+  movesAnalyzed: number;
+  depthUsed: number;
+  durationMs: number;
+}): { ok: boolean; access: SovereignAnalysisAccessInfo } {
+  const access = getSovereignAnalysisAccessForUser(params.userId, params.role, params.isPremium);
+  if (!access.allowed) {
+    return { ok: false, access };
+  }
+  const id = `sov_an_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  const now = new Date().toISOString();
+  runSql(
+    `INSERT INTO sovereign_analysis_logs (id, user_id, level_id, moves_analyzed, depth_used, duration_ms, tier, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      id,
+      params.userId,
+      params.levelId,
+      Math.max(0, Math.round(params.movesAnalyzed)),
+      Math.max(1, Math.min(4, Math.round(params.depthUsed))),
+      Math.max(0, Math.round(params.durationMs)),
+      access.tier,
+      now,
+    ]
+  );
+  return {
+    ok: true,
+    access: getSovereignAnalysisAccessForUser(params.userId, params.role, params.isPremium),
+  };
+}
+
+export function getSovereignAnalysisAdminOverview(): {
+  config: SovereignAnalysisConfig;
+  metrics: {
+    totalAnalyses: number;
+    analysesToday: number;
+    uniquePlayers: number;
+    avgDurationMs: number;
+    avgMovesAnalyzed: number;
+    freeCount: number;
+    proCount: number;
+    adminCount: number;
+  };
+  recentLogs: Array<{
+    id: string;
+    userId: string;
+    userName: string;
+    userEmail: string;
+    levelId: string;
+    movesAnalyzed: number;
+    depthUsed: number;
+    durationMs: number;
+    tier: string;
+    createdAt: string;
+  }>;
+} {
+  const config = getPhase3Config().sovereignAnalysis;
+  const todayPrefix = new Date().toISOString().slice(0, 10);
+
+  const totals = queryOne<{
+    c: number;
+    uniq: number;
+    avgMs: number;
+    avgMoves: number;
+    freeC: number;
+    proC: number;
+    adminC: number;
+  }>(
+    `SELECT
+      COUNT(*) as c,
+      COUNT(DISTINCT user_id) as uniq,
+      COALESCE(AVG(duration_ms), 0) as avgMs,
+      COALESCE(AVG(moves_analyzed), 0) as avgMoves,
+      SUM(CASE WHEN tier IN ('free', 'guest') THEN 1 ELSE 0 END) as freeC,
+      SUM(CASE WHEN tier = 'pro' THEN 1 ELSE 0 END) as proC,
+      SUM(CASE WHEN tier = 'admin' THEN 1 ELSE 0 END) as adminC
+    FROM sovereign_analysis_logs`
+  );
+  const todayRow = queryOne<{ c: number }>(
+    'SELECT COUNT(*) as c FROM sovereign_analysis_logs WHERE created_at >= ?',
+    [`${todayPrefix}T00:00:00`]
+  );
+  const logRows = queryAll<{
+    id: string;
+    user_id: string;
+    user_name: string | null;
+    user_email: string | null;
+    level_id: string;
+    moves_analyzed: number;
+    depth_used: number;
+    duration_ms: number;
+    tier: string;
+    created_at: string;
+  }>(
+    `SELECT l.*, u.name as user_name, u.email as user_email
+     FROM sovereign_analysis_logs l
+     LEFT JOIN academy_users u ON u.id = l.user_id
+     ORDER BY l.created_at DESC
+     LIMIT 30`
+  );
+
+  return {
+    config,
+    metrics: {
+      totalAnalyses: totals?.c || 0,
+      analysesToday: todayRow?.c || 0,
+      uniquePlayers: totals?.uniq || 0,
+      avgDurationMs: Math.round(totals?.avgMs || 0),
+      avgMovesAnalyzed: Math.round((totals?.avgMoves || 0) * 10) / 10,
+      freeCount: totals?.freeC || 0,
+      proCount: totals?.proC || 0,
+      adminCount: totals?.adminC || 0,
+    },
+    recentLogs: logRows.map((r) => ({
+      id: r.id,
+      userId: r.user_id,
+      userName: r.user_name || r.user_id,
+      userEmail: r.user_email || '',
+      levelId: r.level_id,
+      movesAnalyzed: r.moves_analyzed,
+      depthUsed: r.depth_used,
+      durationMs: r.duration_ms,
+      tier: r.tier,
+      createdAt: r.created_at,
+    })),
+  };
+}
+

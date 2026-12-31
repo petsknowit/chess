@@ -319,15 +319,25 @@ interface WorkerRequest {
   difficulty: EngineDifficulty;
   bookMoves?: string[];
   depthOverride?: number;
+  maxAlternatives?: number;
+  includeReplies?: boolean;
+  timeBudgetMs?: number;
 }
 
 self.onmessage = (event: MessageEvent<WorkerRequest>) => {
-  const { id, fen, difficulty, bookMoves, depthOverride } = event.data;
+  const { id, fen, difficulty, bookMoves, depthOverride, maxAlternatives, includeReplies, timeBudgetMs } = event.data;
   try {
     const chess = new Chess(fen);
     const legalMoves = orderMoves(chess.moves({ verbose: true }));
     if (legalMoves.length === 0) {
-      self.postMessage({ id, bestMove: null, evalCp: evaluateBoard(chess), alternatives: [] });
+      const termEval = evaluateBoard(chess);
+      self.postMessage({
+        id,
+        bestMove: null,
+        evalCp: termEval,
+        mateIn: chess.isCheckmate() ? 0 : undefined,
+        alternatives: [],
+      });
       return;
     }
 
@@ -347,7 +357,7 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
           promotion: match.promotion,
           evalCp,
           source: 'opening_book',
-          alternatives: bookMoves.slice(0, 3).map((san) => ({ san, evalCp })),
+          alternatives: bookMoves.slice(0, maxAlternatives || 3).map((san) => ({ san, evalCp })),
         });
         return;
       }
@@ -385,12 +395,13 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
     const baseDepth = depthMap[difficulty] ?? 2;
     const depth =
       typeof depthOverride === 'number' && depthOverride >= 1
-        ? Math.min(5, Math.max(1, Math.min(baseDepth, Math.round(depthOverride))))
+        ? Math.min(5, Math.max(1, Math.round(depthOverride)))
         : baseDepth;
     const qDepth = qDepthMap[difficulty] ?? 0;
     const noise = noiseMap[difficulty] ?? 30;
     const color = chess.turn() === 'w' ? 1 : -1;
-    const deadlineMs = Date.now() + (difficulty === 'grandmaster' ? 1800 : difficulty === 'master' ? 1400 : 1000);
+    const defaultBudget = difficulty === 'grandmaster' ? 1800 : difficulty === 'master' ? 1400 : 1000;
+    const deadlineMs = Date.now() + (typeof timeBudgetMs === 'number' && timeBudgetMs >= 100 ? timeBudgetMs : defaultBudget);
 
     const scored: { move: Move; rawScore: number; noisyScore: number }[] = [];
     for (const m of legalMoves) {
@@ -410,6 +421,57 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
     const bestTrue = [...scored].sort((a, b) => b.rawScore - a.rawScore);
     const whiteEvalCp = Math.round(color * bestTrue[0].rawScore);
 
+    let mateIn: number | undefined;
+    if (Math.abs(bestTrue[0].rawScore) > 90000) {
+      const plyToMate = Math.max(1, Math.round((99000 - Math.abs(bestTrue[0].rawScore)) / 50));
+      const fullMoves = Math.max(1, Math.ceil(plyToMate / 2));
+      mateIn = whiteEvalCp >= 0 ? fullMoves : -fullMoves;
+    }
+
+    const altLimit = Math.min(5, Math.max(1, Math.round(maxAlternatives || 3)));
+    const topAlts = bestTrue.slice(0, altLimit).map((s) => {
+      let replySan: string | undefined;
+      let replyFrom: string | undefined;
+      let replyTo: string | undefined;
+
+      if (includeReplies) {
+        chess.move(s.move);
+        if (!chess.isGameOver()) {
+          const replies = orderMoves(chess.moves({ verbose: true }));
+          let bestRep: Move | null = null;
+          let bestRepScore = -Infinity;
+          const replyDeadline = Date.now() + 260;
+          const replyDepth = Math.min(2, Math.max(1, depth - 1));
+          for (const rm of replies.slice(0, 18)) {
+            chess.move(rm);
+            const rScore = -negamax(chess, replyDepth - 1, -Infinity, Infinity, color, Math.min(1, qDepth), 2, replyDeadline);
+            chess.undo();
+            if (rScore > bestRepScore) {
+              bestRepScore = rScore;
+              bestRep = rm;
+            }
+          }
+          if (bestRep) {
+            replySan = bestRep.san;
+            replyFrom = bestRep.from;
+            replyTo = bestRep.to;
+          }
+        }
+        chess.undo();
+      }
+
+      return {
+        san: s.move.san,
+        from: s.move.from,
+        to: s.move.to,
+        promotion: s.move.promotion,
+        evalCp: Math.round(color * s.rawScore),
+        replySan,
+        replyFrom,
+        replyTo,
+      };
+    });
+
     self.postMessage({
       id,
       bestMove: pick.move.san,
@@ -417,15 +479,12 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
       to: pick.move.to,
       promotion: pick.move.promotion,
       evalCp: whiteEvalCp,
+      mateIn,
       source: 'engine',
-      alternatives: bestTrue.slice(0, 3).map((s) => ({
-        san: s.move.san,
-        from: s.move.from,
-        to: s.move.to,
-        evalCp: Math.round(color * s.rawScore),
-      })),
+      alternatives: topAlts,
     });
   } catch (err) {
     self.postMessage({ id, bestMove: null, evalCp: 0, error: String(err), alternatives: [] });
   }
 };
+

@@ -20,15 +20,18 @@ interface InteractiveLessonBoardProps {
   onSquareClick?: (sq: string) => void;
   onPieceMove?: (from: string, to: string) => void;
   showCoords?: boolean;
+  orientation?: 'w' | 'b';
   className?: string;
 }
 
 const FILES = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
 const RANKS = ['8', '7', '6', '5', '4', '3', '2', '1'];
 
-function sqCenter(sq: string): { x: number; y: number } {
-  const f = FILES.indexOf(sq[0]);
-  const r = RANKS.indexOf(sq[1]);
+function sqCenter(sq: string, orientation: 'w' | 'b' = 'w'): { x: number; y: number } {
+  const files = orientation === 'b' ? [...FILES].reverse() : FILES;
+  const ranks = orientation === 'b' ? [...RANKS].reverse() : RANKS;
+  const f = files.indexOf(sq[0]);
+  const r = ranks.indexOf(sq[1]);
   return { x: (f + 0.5) * 12.5, y: (r + 0.5) * 12.5 };
 }
 
@@ -46,11 +49,14 @@ export const InteractiveLessonBoard: React.FC<InteractiveLessonBoardProps> = ({
   onSquareClick,
   onPieceMove,
   showCoords = true,
+  orientation = 'w',
   className = '',
 }) => {
   const [internalSelected, setInternalSelected] = useState<string | null>(null);
   const [dragFrom, setDragFrom] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState<string | null>(null);
+  const orderedFiles = orientation === 'b' ? [...FILES].reverse() : FILES;
+  const orderedRanks = orientation === 'b' ? [...RANKS].reverse() : RANKS;
 
   const { appearanceMode, activeBoardTheme, activePieceStyle, getCustomPieceArt } = useAppearance();
   const isCartoon = appearanceMode === 'cartoon';
@@ -99,8 +105,8 @@ export const InteractiveLessonBoard: React.FC<InteractiveLessonBoardProps> = ({
           isCartoon ? 'gap-[2px] rounded-xl' : ''
         }`}
       >
-        {RANKS.map((rank, rIdx) =>
-          FILES.map((file, fIdx) => {
+        {orderedRanks.map((rank, rIdx) =>
+          orderedFiles.map((file, fIdx) => {
             const sq = `${file}${rank}`;
             const isLight = (rIdx + fIdx) % 2 === 0;
             const piece = pieces[sq];
@@ -243,8 +249,8 @@ export const InteractiveLessonBoard: React.FC<InteractiveLessonBoardProps> = ({
             })}
           </defs>
           {arrows.map((a, idx) => {
-            const p1 = sqCenter(a.from);
-            const p2 = sqCenter(a.to);
+            const p1 = sqCenter(a.from, orientation);
+            const p2 = sqCenter(a.to, orientation);
             const color = a.color || '#E5B85C';
             const dx = p2.x - p1.x;
             const dy = p2.y - p1.y;

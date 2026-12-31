@@ -10,6 +10,7 @@ import {
   Flag,
   HelpCircle,
   Lightbulb,
+  Microscope,
   Play,
   RotateCcw,
   Shield,
@@ -24,6 +25,7 @@ import { api } from '../../lib/api.ts';
 import { ChessBoard } from './ChessBoard.tsx';
 import { EvalBar } from './EvalBar.tsx';
 import { MiniChessPreview } from './MiniChessPreview.tsx';
+import { SovereignAnalysisPanel } from './SovereignAnalysisPanel.tsx';
 import { useAppearance } from '../../context/AppearanceContext.tsx';
 import {
   buildEndgamePostGameSummary,
@@ -35,6 +37,7 @@ import {
   type EndgameMoveReview,
   type EndgamePostGameSummary,
 } from '../../chess/endgameHelpers.ts';
+import type { EngineQueryResult } from '../../chess/sovereignAnalysis.ts';
 import { evaluatePositionSimple } from '../../chess/trainingHelpers.ts';
 import {
   saveAccountAdventureLevel,
@@ -51,6 +54,7 @@ import type {
   EndgameDifficultyRank,
   EndgamePostGameNotes,
   EndgameStarRules,
+  SovereignAnalysisAccessInfo,
 } from '../../chess/types.ts';
 
 export interface EndgameLevelItem {
@@ -108,8 +112,56 @@ interface WorkerResponse {
   to?: string;
   promotion?: string;
   evalCp: number;
-  alternatives?: Array<{ san: string; from?: string; to?: string; evalCp: number }>;
+  mateIn?: number;
+  alternatives?: Array<{
+    san: string;
+    from?: string;
+    to?: string;
+    promotion?: string;
+    evalCp: number;
+    replySan?: string;
+    replyFrom?: string;
+    replyTo?: string;
+  }>;
 }
+
+const DEFAULT_ANALYSIS_ACCESS: SovereignAnalysisAccessInfo = {
+  config: {
+    enabled: true,
+    analysisDepth: 2,
+    engineStrength: 'master',
+    recommendedMovesCount: 3,
+    freeDailyLimit: 5,
+    unlimitedForPro: true,
+    premiumDailyLimit: 50,
+    freeFeatures: {
+      moveByMove: true,
+      positionInsights: true,
+      recommendedMoves: true,
+      keyMoments: true,
+      teachMe: true,
+    },
+    premiumFeatures: {
+      moveByMove: true,
+      positionInsights: true,
+      recommendedMoves: true,
+      keyMoments: true,
+      teachMe: true,
+    },
+  },
+  tier: 'free',
+  allowed: true,
+  usedToday: 0,
+  dailyLimit: 5,
+  remainingToday: 5,
+  features: {
+    moveByMove: true,
+    positionInsights: true,
+    recommendedMoves: true,
+    keyMoments: true,
+    teachMe: true,
+  },
+};
 
 const DEFAULT_PREFERENCES: BoardPreferences = {
   boardTheme: 'cartoon_candy',
@@ -199,6 +251,12 @@ export const EndgameWorldArena: React.FC<EndgameWorldArenaProps> = ({
   } | null>(null);
   const [submittingResult, setSubmittingResult] = useState(false);
 
+  // Sovereign Gauntlet AI Analysis state
+  const [analysisOpen, setAnalysisOpen] = useState(false);
+  const [analysisAccess, setAnalysisAccess] = useState<SovereignAnalysisAccessInfo>(DEFAULT_ANALYSIS_ACCESS);
+  const pausedForAnalysisRef = useRef(false);
+  const aiMoveTimerRef = useRef<number | null>(null);
+
   // Worker reference
   const workerRef = useRef<Worker | null>(null);
   const pendingWorkerRef = useRef<Map<string, (data: WorkerResponse) => void>>(new Map());
@@ -220,6 +278,10 @@ export const EndgameWorldArena: React.FC<EndgameWorldArenaProps> = ({
 
     return () => {
       cancelledRef.current = true;
+      if (aiMoveTimerRef.current !== null) {
+        window.clearTimeout(aiMoveTimerRef.current);
+        aiMoveTimerRef.current = null;
+      }
       pendingWorkerRef.current.clear();
       worker.terminate();
       workerRef.current = null;
@@ -230,7 +292,12 @@ export const EndgameWorldArena: React.FC<EndgameWorldArenaProps> = ({
     (
       targetFen: string,
       difficulty: EndgameAiDifficulty | 'expert' | 'master' = 'intermediate',
-      depthOverride?: number
+      depthOverride?: number,
+      extra?: {
+        maxAlternatives?: number;
+        includeReplies?: boolean;
+        timeBudgetMs?: number;
+      }
     ): Promise<WorkerResponse> => {
       return new Promise((resolve) => {
         const w = workerRef.current;
@@ -249,15 +316,81 @@ export const EndgameWorldArena: React.FC<EndgameWorldArenaProps> = ({
           window.clearTimeout(timer);
           resolve(resp);
         });
-        w.postMessage({ id, fen: targetFen, difficulty, depthOverride });
+        w.postMessage({
+          id,
+          fen: targetFen,
+          difficulty,
+          depthOverride,
+          maxAlternatives: extra?.maxAlternatives,
+          includeReplies: extra?.includeReplies,
+          timeBudgetMs: extra?.timeBudgetMs,
+        });
       });
     },
     []
   );
 
+  const queryEngineForAnalysis = useCallback(
+    async (params: {
+      fen: string;
+      difficulty: EndgameAiDifficulty;
+      depthOverride?: number;
+      maxAlternatives?: number;
+      includeReplies?: boolean;
+      timeBudgetMs?: number;
+    }): Promise<EngineQueryResult> => {
+      return queryEngine(params.fen, params.difficulty, params.depthOverride, {
+        maxAlternatives: params.maxAlternatives,
+        includeReplies: params.includeReplies,
+        timeBudgetMs: params.timeBudgetMs,
+      });
+    },
+    [queryEngine]
+  );
+
+  // Load Sovereign Gauntlet Analysis access config
+  useEffect(() => {
+    if (level.worldId !== 'world_sovereign_gauntlet' && !level.fenStart.startsWith('rnbqkbnr/pppppppp/')) {
+      return;
+    }
+    let active = true;
+    api
+      .getSovereignAnalysisConfig()
+      .then((res) => {
+        if (!active) return;
+        // Double-ensure admins are always unrestricted
+        if (user?.role === 'admin') {
+          setAnalysisAccess({
+            ...res,
+            tier: 'admin',
+            allowed: true,
+            dailyLimit: null,
+            remainingToday: null,
+            features: {
+              moveByMove: true,
+              positionInsights: true,
+              recommendedMoves: true,
+              keyMoments: true,
+              teachMe: true,
+            },
+          });
+        } else {
+          setAnalysisAccess(res);
+        }
+      })
+      .catch(() => {
+        // Keep safe default fallback
+      });
+    return () => {
+      active = false;
+    };
+  }, [level.id, level.worldId, level.fenStart, user?.role]);
+
   // Load any saved mid-game progress when level opens
   useEffect(() => {
     let active = true;
+    pausedForAnalysisRef.current = false;
+    setAnalysisOpen(false);
     const loadSaved = async () => {
       setLoadingResume(true);
       setPhase('briefing');
@@ -526,8 +659,12 @@ export const EndgameWorldArena: React.FC<EndgameWorldArenaProps> = ({
       }
 
       // Natural response cadence
-      window.setTimeout(async () => {
-        if (cancelledRef.current) return;
+      aiMoveTimerRef.current = window.setTimeout(async () => {
+        aiMoveTimerRef.current = null;
+        if (cancelledRef.current || pausedForAnalysisRef.current) {
+          setAiThinking(false);
+          return;
+        }
         const c = new Chess(afterPlayerFen);
         const played = c.move(aiRes.bestMove!);
         if (!played) {
@@ -623,8 +760,63 @@ export const EndgameWorldArena: React.FC<EndgameWorldArenaProps> = ({
     startMatch(null);
   };
 
+  const handleOpenAnalysis = async () => {
+    try {
+      const latest = await api.getSovereignAnalysisConfig();
+      const effective =
+        user?.role === 'admin'
+          ? {
+              ...latest,
+              tier: 'admin' as const,
+              allowed: true,
+              dailyLimit: null,
+              remainingToday: null,
+              features: {
+                moveByMove: true,
+                positionInsights: true,
+                recommendedMoves: true,
+                keyMoments: true,
+                teachMe: true,
+              },
+            }
+          : latest;
+      setAnalysisAccess(effective);
+      if (!effective.allowed) {
+        onToast?.(effective.reason || 'Game analysis limit reached.');
+        return;
+      }
+    } catch {
+      // Fallback to cached access info if offline
+      if (!analysisAccess.allowed && user?.role !== 'admin') {
+        onToast?.(analysisAccess.reason || 'Game analysis is unavailable.');
+        return;
+      }
+    }
+
+    if (aiMoveTimerRef.current !== null) {
+      window.clearTimeout(aiMoveTimerRef.current);
+      aiMoveTimerRef.current = null;
+    }
+    pausedForAnalysisRef.current = true;
+    setAiThinking(false);
+    setAnalysisOpen(true);
+  };
+
+  const handleReturnFromAnalysis = () => {
+    pausedForAnalysisRef.current = false;
+    setAnalysisOpen(false);
+    if (phase === 'playing') {
+      const c = new Chess(fen);
+      if (!c.isGameOver() && c.turn() !== level.playerColor) {
+        void triggerAiTurn(fen, moves, evalHistory, moveReviews, hintsUsed);
+      } else {
+        setAiThinking(false);
+      }
+    }
+  };
+
   const handleBoardMove = (from: string, to: string, promotion?: string): boolean => {
-    if (aiThinking || phase !== 'playing') return false;
+    if (aiThinking || phase !== 'playing' || analysisOpen) return false;
     const c = new Chess(fen);
     if (c.turn() !== level.playerColor) return false;
 
@@ -779,18 +971,24 @@ export const EndgameWorldArena: React.FC<EndgameWorldArenaProps> = ({
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-950/85 p-2 backdrop-blur-md sm:items-center sm:p-5">
       <div
-        className={`relative my-auto flex max-h-[94vh] w-full max-w-5xl flex-col overflow-y-auto border bg-slate-900 text-white shadow-2xl ${
-          isCartoon ? 'rounded-3xl border-purple-500/40' : 'rounded-2xl border-slate-700'
-        }`}
+        className={`relative my-auto flex max-h-[94vh] w-full flex-col overflow-y-auto border bg-slate-900 text-white shadow-2xl ${
+          analysisOpen ? 'max-w-6xl' : 'max-w-5xl'
+        } ${isCartoon ? 'rounded-3xl border-purple-500/40' : 'rounded-2xl border-slate-700'}`}
       >
         {/* Top Arena Bar */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-slate-950/75 px-4 py-3 sm:px-6">
           <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
-              onClick={onClose}
+              onClick={analysisOpen ? handleReturnFromAnalysis : onClose}
               className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-800 bg-slate-900 text-slate-300 transition hover:bg-slate-800 hover:text-white"
-              title={isFullGame ? 'Back to Sovereign Gauntlet' : 'Back to Endgame World'}
+              title={
+                analysisOpen
+                  ? 'Return to Trial'
+                  : isFullGame
+                    ? 'Back to Sovereign Gauntlet'
+                    : 'Back to Endgame World'
+              }
             >
               <ChevronLeft className="h-5 w-5" />
             </button>
@@ -813,6 +1011,16 @@ export const EndgameWorldArena: React.FC<EndgameWorldArenaProps> = ({
           </div>
 
           <div className="flex items-center gap-3 text-xs font-bold">
+            {isFullGame && phase === 'playing' && !analysisOpen && (analysisAccess.config.enabled || user?.role === 'admin') && (
+              <button
+                type="button"
+                onClick={() => void handleOpenAnalysis()}
+                className="flex min-h-[36px] items-center gap-1.5 rounded-xl bg-cyan-600 px-3 py-1.5 text-xs font-black text-white shadow hover:bg-cyan-500"
+              >
+                <Microscope className="h-3.5 w-3.5" />
+                <span>Analyze Game</span>
+              </button>
+            )}
             <span className="flex items-center gap-1 text-amber-400 tabular-nums">
               <Coins className="h-3.5 w-3.5" /> +{level.pointsReward} Pts
             </span>
@@ -822,8 +1030,40 @@ export const EndgameWorldArena: React.FC<EndgameWorldArenaProps> = ({
           </div>
         </div>
 
+        {/* ── SOVEREIGN GAUNTLET LIVE GAME ANALYSIS OVERLAY ── */}
+        {analysisOpen && (
+          <SovereignAnalysisPanel
+            levelId={level.id}
+            levelTitle={level.title}
+            difficultyRank={level.difficultyRank || ''}
+            fenStart={level.fenStart}
+            liveFen={fen}
+            moves={moves}
+            playerColor={level.playerColor}
+            preferences={prefs}
+            accessInfo={analysisAccess}
+            queryEngine={queryEngineForAnalysis}
+            onLogUsage={(stats) => {
+              if (!isGuest) {
+                void api
+                  .recordSovereignAnalysisUsage({
+                    levelId: level.id,
+                    ...stats,
+                  })
+                  .then((res) => {
+                    if (res?.access && user?.role !== 'admin') {
+                      setAnalysisAccess(res.access);
+                    }
+                  })
+                  .catch(() => undefined);
+              }
+            }}
+            onReturnToTrial={handleReturnFromAnalysis}
+          />
+        )}
+
         {/* ── PHASE 1: PRE-GAME LEARNING BRIEFING ── */}
-        {phase === 'briefing' && (
+        {!analysisOpen && phase === 'briefing' && (
           <div className="grid grid-cols-1 gap-6 p-5 lg:grid-cols-12 sm:p-7">
             <div className="flex flex-col items-center justify-center rounded-2xl border border-slate-800 bg-slate-950/60 p-5 lg:col-span-5">
               <div className="w-full max-w-[260px]">
@@ -941,7 +1181,7 @@ export const EndgameWorldArena: React.FC<EndgameWorldArenaProps> = ({
         )}
 
         {/* ── PHASE 2: LIVE AI CHESS ARENA ── */}
-        {phase === 'playing' && (
+        {!analysisOpen && phase === 'playing' && (
           <div className="grid grid-cols-1 gap-5 p-4 lg:grid-cols-12 sm:p-6">
             <div className="flex flex-col items-center lg:col-span-7">
               <div className="flex w-full max-w-[460px] items-stretch gap-2.5">
@@ -961,15 +1201,28 @@ export const EndgameWorldArena: React.FC<EndgameWorldArenaProps> = ({
 
               {/* Action controls */}
               <div className="mt-3 flex w-full max-w-[460px] flex-wrap items-center justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={() => void handleRequestHint()}
-                  disabled={aiThinking}
-                  className="flex min-h-[44px] items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-950/30 px-3.5 py-2 text-xs font-bold text-amber-200 transition hover:bg-amber-900/40 disabled:opacity-40"
-                >
-                  <HelpCircle className="h-4 w-4 text-amber-400" />
-                  <span>Strategic Hint ({hintsUsed})</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleRequestHint()}
+                    disabled={aiThinking}
+                    className="flex min-h-[44px] items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-950/30 px-3.5 py-2 text-xs font-bold text-amber-200 transition hover:bg-amber-900/40 disabled:opacity-40"
+                  >
+                    <HelpCircle className="h-4 w-4 text-amber-400" />
+                    <span>Strategic Hint ({hintsUsed})</span>
+                  </button>
+
+                  {isFullGame && (analysisAccess.config.enabled || user?.role === 'admin') && (
+                    <button
+                      type="button"
+                      onClick={() => void handleOpenAnalysis()}
+                      className="flex min-h-[44px] items-center gap-1.5 rounded-xl border border-cyan-500/50 bg-cyan-950/40 px-3.5 py-2 text-xs font-black text-cyan-300 transition hover:bg-cyan-900/50"
+                    >
+                      <Microscope className="h-4 w-4 text-cyan-400" />
+                      <span>Analyze Game</span>
+                    </button>
+                  )}
+                </div>
 
                 <div className="flex items-center gap-2">
                   {canClaimFortress && (
@@ -1077,7 +1330,7 @@ export const EndgameWorldArena: React.FC<EndgameWorldArenaProps> = ({
         )}
 
         {/* ── PHASE 3: POST-GAME LEARNING BREAKDOWN ── */}
-        {phase === 'postgame' && postGame && (
+        {!analysisOpen && phase === 'postgame' && postGame && (
           <div className="space-y-5 p-5 sm:p-7">
             {/* Result Header Card */}
             <div
@@ -1235,6 +1488,16 @@ export const EndgameWorldArena: React.FC<EndgameWorldArenaProps> = ({
                 <RotateCcw className="h-3.5 w-3.5" />
                 <span>Replay Level</span>
               </button>
+              {isFullGame && (analysisAccess.config.enabled || user?.role === 'admin') && (
+                <button
+                  type="button"
+                  onClick={() => void handleOpenAnalysis()}
+                  className="flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-cyan-500/50 bg-cyan-950/40 px-4 py-2.5 text-xs font-black text-cyan-200 hover:bg-cyan-900/50"
+                >
+                  <Microscope className="h-3.5 w-3.5 text-cyan-400" />
+                  <span>Analyze Full Game</span>
+                </button>
+              )}
               {postGame.didComplete && nextLevel && (
                 <button
                   type="button"

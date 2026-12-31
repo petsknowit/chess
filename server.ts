@@ -35,6 +35,12 @@ import { initPhase2Db } from './src/server/phase2Db.ts';
 import { createPhase2Router } from './src/server/phase2Routes.ts';
 import { initPhase3Db } from './src/server/phase3Db.ts';
 import { createPhase3Router } from './src/server/phase3Routes.ts';
+import { createAdventureControlRouter } from './src/server/adventureControlRoutes.ts';
+import { initAdventureOpsDb } from './src/server/adventureOpsDb.ts';
+import { createAdventureOpsRouter } from './src/server/adventureOpsRoutes.ts';
+import compression from 'compression';
+import { initStorageAuditDb, recordApiLatency } from './src/server/storageAuditService.ts';
+import { createStorageAdminRouter } from './src/server/storageAdminRoutes.ts';
 import { initPhase4Db } from './src/server/phase4Db.ts';
 import { createPhase4Router } from './src/server/phase4Routes.ts';
 import { createPhase5Router } from './src/server/phase5Routes.ts';
@@ -65,7 +71,7 @@ import type { AcademyUser, AiCoachSettings, FriendChallenge, LeaderboardEntry, O
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = Number(process.env.PORT || 3000);
+const PORT = 3000;
 const isProd = process.env.NODE_ENV === 'production';
 
 interface AuthedRequest extends Request {
@@ -299,14 +305,48 @@ async function startServer() {
 
   const app = express();
   app.set('trust proxy', 1);
+  app.use(
+    compression({
+      threshold: 1024,
+      filter: (req, res) => {
+        if (req.headers['x-no-compression']) return false;
+        return compression.filter(req, res);
+      },
+    })
+  );
+  app.use((req, res, next) => {
+    const start = process.hrtime();
+    res.on('finish', () => {
+      const diff = process.hrtime(start);
+      const ms = diff[0] * 1e3 + diff[1] * 1e-6;
+      if (req.path.startsWith('/api/')) {
+        recordApiLatency(req.path, ms, res.statusCode);
+      }
+    });
+    next();
+  });
   app.use(cookieParser());
   app.use(noIndexPrivateHeaders);
   app.use(seoRedirectMiddleware);
   app.use(express.json({ limit: '2mb' }));
   app.use(express.urlencoded({ extended: false }));
 
-  app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, app: 'Gambit Academy' });
+  // Cloud Run readiness & liveness probes with memory diagnostics
+  app.get(['/api/health', '/healthz'], (_req, res) => {
+    const mem = process.memoryUsage();
+    res.json({
+      ok: true,
+      app: 'Gambit Academy',
+      status: 'healthy',
+      uptimeSec: Math.floor(process.uptime()),
+      memoryMb: {
+        rss: Math.round(mem.rss / (1024 * 1024)),
+        heapUsed: Math.round(mem.heapUsed / (1024 * 1024)),
+        heapTotal: Math.round(mem.heapTotal / (1024 * 1024)),
+      },
+      nodeVersion: process.version,
+      timestamp: new Date().toISOString(),
+    });
   });
 
   // Strict auth provider availability (booleans/modes only — never expose secrets)
@@ -813,6 +853,11 @@ async function startServer() {
   app.use(createPhase1Router({ requireAuth, requireAdmin, loadUserState, saveUserStateToDb }));
   app.use(createPhase2Router({ requireAuth, requireAdmin, loadUserState, saveUserStateToDb }));
   app.use(createPhase3Router({ requireAuth, requireAdmin, loadUserState, saveUserStateToDb }));
+  initAdventureOpsDb();
+  initStorageAuditDb();
+  app.use(createAdventureControlRouter({ requireAuth, loadUserState }));
+  app.use(createAdventureOpsRouter({ requireAuth, loadUserState }));
+  app.use(createStorageAdminRouter({ requireAdmin }));
   app.use(createPhase4Router({ requireAuth, requireAdmin, loadUserState, saveUserStateToDb }));
   app.use(createPhase5Router({ requireAuth, requireAdmin, loadUserState }));
 
@@ -1247,6 +1292,13 @@ async function startServer() {
     app.use(
       '/assets',
       express.static(path.join(distDir, 'assets'), {
+        maxAge: '1y',
+        immutable: true,
+      })
+    );
+    app.use(
+      '/src/assets/images',
+      express.static(path.join(distDir, 'src/assets/images'), {
         maxAge: '1y',
         immutable: true,
       })
