@@ -203,6 +203,7 @@ export interface BoardPreferences {
   showThreatenedPieces: boolean;
   showCenterControl: boolean;
   showRecommendedArrows: boolean;
+  showLastMovedPieces?: boolean;
   soundEnabled: boolean;
   animationSpeedMs: number;
   themeMode: 'dark' | 'light';
@@ -254,6 +255,7 @@ export interface OpeningContinuation {
 }
 
 export interface ActiveGameSave {
+  gameSessionId?: string;
   fen: string;
   pgn: string;
   history: string[];
@@ -264,6 +266,13 @@ export interface ActiveGameSave {
   openingId: string | null;
   openingName: string;
   variationName?: string;
+  moveStreak?: {
+    current: number;
+    best: number;
+    totalBonusXp: number;
+    strongMovesCount: number;
+    mistakesCount: number;
+  };
   updatedAt: string;
 }
 
@@ -305,6 +314,8 @@ export interface SavedGame {
   blunders?: number;
   missedOpportunities?: number;
   bestMovesCount?: number;
+  bestStreak?: number;
+  streakBonusXp?: number;
   bestMove: string;
   biggestMistake: string;
   recommendation: string;
@@ -671,6 +682,7 @@ export const DEFAULT_PREFERENCES: BoardPreferences = {
   showThreatenedPieces: true,
   showCenterControl: false,
   showRecommendedArrows: true,
+  showLastMovedPieces: true,
   soundEnabled: true,
   animationSpeedMs: 180,
   themeMode: 'dark',

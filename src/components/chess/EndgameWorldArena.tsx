@@ -25,6 +25,7 @@ import { api } from '../../lib/api.ts';
 import { ChessBoard } from './ChessBoard.tsx';
 import { EvalBar } from './EvalBar.tsx';
 import { MiniChessPreview } from './MiniChessPreview.tsx';
+import { MoveStreakBadge } from './MoveStreakBadge.tsx';
 import { SovereignAnalysisPanel } from './SovereignAnalysisPanel.tsx';
 import { useAppearance } from '../../context/AppearanceContext.tsx';
 import {
@@ -38,6 +39,16 @@ import {
   type EndgamePostGameSummary,
 } from '../../chess/endgameHelpers.ts';
 import type { EngineQueryResult } from '../../chess/sovereignAnalysis.ts';
+import { computeLastMovedPiecesFromMoves } from '../../chess/lastMovedPieces.ts';
+import {
+  applyEvaluatedMoveToStreak,
+  INITIAL_MOVE_STREAK,
+  mapEndgameCategoryToQuality,
+  restoreMoveStreak,
+  toPersistedMoveStreak,
+  type MoveStreakState,
+  type PersistedMoveStreak,
+} from '../../chess/moveStreaks.ts';
 import { evaluatePositionSimple } from '../../chess/trainingHelpers.ts';
 import {
   saveAccountAdventureLevel,
@@ -211,6 +222,7 @@ export const EndgameWorldArena: React.FC<EndgameWorldArenaProps> = ({
     moves: string[];
     evalHistory: number[];
     hintsUsed: number;
+    moveStreak?: PersistedMoveStreak;
   } | null>(null);
 
   // Live board state
@@ -225,7 +237,19 @@ export const EndgameWorldArena: React.FC<EndgameWorldArenaProps> = ({
   const [hintText, setHintText] = useState<string | null>(null);
   const [hintArrow, setHintArrow] = useState<BoardArrow | null>(null);
   const [moveReviews, setMoveReviews] = useState<EndgameMoveReview[]>([]);
+  const [moveStreak, setMoveStreak] = useState<MoveStreakState>(INITIAL_MOVE_STREAK);
+  const moveStreakRef = useRef<MoveStreakState>(INITIAL_MOVE_STREAK);
   const [statusBanner, setStatusBanner] = useState<string>(level.learningObjective);
+
+  const updateMoveStreak = useCallback((next: MoveStreakState) => {
+    moveStreakRef.current = next;
+    setMoveStreak(next);
+  }, []);
+
+  const endgameLastMovedPieces = useMemo(
+    () => computeLastMovedPiecesFromMoves(moves, level.fenStart),
+    [moves, level.fenStart]
+  );
 
   // Pre-move engine baseline for the current player turn
   const turnBaselineRef = useRef<{
@@ -445,7 +469,13 @@ export const EndgameWorldArena: React.FC<EndgameWorldArenaProps> = ({
   );
 
   const persistActiveState = useCallback(
-    (nextFen: string, nextMoves: string[], nextEvals: number[], nextHints: number) => {
+    (
+      nextFen: string,
+      nextMoves: string[],
+      nextEvals: number[],
+      nextHints: number,
+      streakOverride?: MoveStreakState
+    ) => {
       saveLocalActiveEndgame(
         level.id,
         {
@@ -453,6 +483,7 @@ export const EndgameWorldArena: React.FC<EndgameWorldArenaProps> = ({
           moves: nextMoves,
           evalHistory: nextEvals,
           hintsUsed: nextHints,
+          moveStreak: toPersistedMoveStreak(streakOverride || moveStreakRef.current),
           updatedAt: new Date().toISOString(),
         },
         user?.id
@@ -624,6 +655,7 @@ export const EndgameWorldArena: React.FC<EndgameWorldArenaProps> = ({
       const prevBaseline = turnBaselineRef.current;
       const lastSan = nextMoves[nextMoves.length - 1];
       let updatedReviews = nextReviews;
+      let latestStreak = moveStreakRef.current;
       if (lastSan && prevBaseline.fen !== afterPlayerFen) {
         const graded = classifyEndgameMove({
           ply: nextMoves.length - 1,
@@ -638,6 +670,21 @@ export const EndgameWorldArena: React.FC<EndgameWorldArenaProps> = ({
         });
         updatedReviews = [...nextReviews, graded];
         setMoveReviews(updatedReviews);
+
+        const quality = mapEndgameCategoryToQuality(
+          graded.category,
+          graded.cpLoss,
+          graded.san,
+          graded.bestSan
+        );
+        const { next } = applyEvaluatedMoveToStreak(moveStreakRef.current, {
+          quality,
+          cpLoss: graded.cpLoss,
+          san: graded.san,
+          bestSan: graded.bestSan || null,
+        });
+        latestStreak = next;
+        updateMoveStreak(next);
       }
 
       if (!aiRes.bestMove) {
@@ -712,11 +759,11 @@ export const EndgameWorldArena: React.FC<EndgameWorldArenaProps> = ({
         }
 
         setStatusBanner(level.learningObjective);
-        persistActiveState(postAiFen, postAiMoves, postAiEvals, currentHints);
+        persistActiveState(postAiFen, postAiMoves, postAiEvals, currentHints, latestStreak);
         void refreshPlayerBaseline(postAiFen);
       }, 260);
     },
-    [level, queryEngine, finishGame, persistActiveState, refreshPlayerBaseline]
+    [level, queryEngine, finishGame, persistActiveState, refreshPlayerBaseline, updateMoveStreak]
   );
 
   const startMatch = useCallback(
@@ -736,6 +783,7 @@ export const EndgameWorldArena: React.FC<EndgameWorldArenaProps> = ({
       setHintArrow(null);
       setLastMove(null);
       setMoveReviews([]);
+      updateMoveStreak(restoreMoveStreak(resumeData?.moveStreak));
       setPostGame(null);
       setRewardPayload(null);
       setPhase('playing');
@@ -748,7 +796,7 @@ export const EndgameWorldArena: React.FC<EndgameWorldArenaProps> = ({
         void refreshPlayerBaseline(startFen);
       }
     },
-    [level, triggerAiTurn, refreshPlayerBaseline]
+    [level, triggerAiTurn, refreshPlayerBaseline, updateMoveStreak]
   );
 
   const handleResetMatch = () => {
@@ -855,6 +903,19 @@ export const EndgameWorldArena: React.FC<EndgameWorldArenaProps> = ({
       });
       const allReviews = [...moveReviews, finalReview];
       setMoveReviews(allReviews);
+      const finalQuality = mapEndgameCategoryToQuality(
+        finalReview.category,
+        finalReview.cpLoss,
+        finalReview.san,
+        finalReview.bestSan
+      );
+      const { next: finalStreak } = applyEvaluatedMoveToStreak(moveStreakRef.current, {
+        quality: finalQuality,
+        cpLoss: finalReview.cpLoss,
+        san: finalReview.san,
+        bestSan: finalReview.bestSan || null,
+      });
+      updateMoveStreak(finalStreak);
 
       if (c.isCheckmate()) {
         void finishGame(
@@ -969,19 +1030,19 @@ export const EndgameWorldArena: React.FC<EndgameWorldArenaProps> = ({
     level.fenStart.startsWith('rnbqkbnr/pppppppp/');
 
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-950/85 p-2 backdrop-blur-md sm:items-center sm:p-5">
+    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-950/85 p-1.5 backdrop-blur-md sm:items-center sm:p-5">
       <div
-        className={`relative my-auto flex max-h-[94vh] w-full flex-col overflow-y-auto border bg-slate-900 text-white shadow-2xl ${
+        className={`relative my-auto flex max-h-[96vh] w-full flex-col overflow-y-auto border bg-slate-900 text-white shadow-2xl sm:max-h-[94vh] ${
           analysisOpen ? 'max-w-6xl' : 'max-w-5xl'
-        } ${isCartoon ? 'rounded-3xl border-purple-500/40' : 'rounded-2xl border-slate-700'}`}
+        } ${isCartoon ? 'rounded-2xl border-purple-500/40 sm:rounded-3xl' : 'rounded-xl border-slate-700 sm:rounded-2xl'}`}
       >
         {/* Top Arena Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-slate-950/75 px-4 py-3 sm:px-6">
-          <div className="flex items-center gap-2.5 min-w-0">
+        <div className="flex items-center justify-between gap-2 border-b border-slate-800 bg-slate-950/75 px-3 py-2 sm:gap-3 sm:px-6 sm:py-3">
+          <div className="flex min-w-0 items-center gap-2 sm:gap-2.5">
             <button
               type="button"
               onClick={analysisOpen ? handleReturnFromAnalysis : onClose}
-              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-800 bg-slate-900 text-slate-300 transition hover:bg-slate-800 hover:text-white"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-800 bg-slate-900 text-slate-300 transition hover:bg-slate-800 hover:text-white sm:h-10 sm:w-10 sm:rounded-xl"
               title={
                 analysisOpen
                   ? 'Return to Trial'
@@ -990,41 +1051,42 @@ export const EndgameWorldArena: React.FC<EndgameWorldArenaProps> = ({
                     : 'Back to Endgame World'
               }
             >
-              <ChevronLeft className="h-5 w-5" />
+              <ChevronLeft className="h-4 w-4 sm:h-5 sm:w-5" />
             </button>
             <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className={`rounded-md border px-2 py-0.5 text-[10px] font-black uppercase tracking-wider ${rankBadgeClass}`}>
+              <div className="flex items-center gap-1.5 overflow-hidden sm:flex-wrap sm:gap-2">
+                <span className={`shrink-0 rounded-md border px-1.5 py-0.5 text-[9px] font-black uppercase tracking-wider sm:px-2 sm:text-[10px] ${rankBadgeClass}`}>
                   {level.difficultyRank || 'Endgame'}
                 </span>
-                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                  Level {level.levelNumber} · AI: {(level.aiDifficulty || 'beginner').toUpperCase()}
+                <span className="truncate text-[10px] font-bold uppercase tracking-wider text-slate-400 sm:text-[11px]">
+                  Lvl {level.levelNumber} · {(level.aiDifficulty || 'beginner').toUpperCase()}
                 </span>
                 {level.objectiveType === 'defend' && (
-                  <span className="rounded-md bg-sky-500/20 px-2 py-0.5 text-[10px] font-bold text-sky-300">
+                  <span className="hidden rounded-md bg-sky-500/20 px-2 py-0.5 text-[10px] font-bold text-sky-300 sm:inline">
                     Defend / Hold Draw
                   </span>
                 )}
               </div>
-              <h2 className="truncate text-sm font-black text-white sm:text-base">{level.title}</h2>
+              <h2 className="truncate text-xs font-black text-white sm:text-base">{level.title}</h2>
             </div>
           </div>
 
-          <div className="flex items-center gap-3 text-xs font-bold">
+          <div className="flex shrink-0 items-center gap-2 text-xs font-bold sm:gap-3">
             {isFullGame && phase === 'playing' && !analysisOpen && (analysisAccess.config.enabled || user?.role === 'admin') && (
               <button
                 type="button"
                 onClick={() => void handleOpenAnalysis()}
-                className="flex min-h-[36px] items-center gap-1.5 rounded-xl bg-cyan-600 px-3 py-1.5 text-xs font-black text-white shadow hover:bg-cyan-500"
+                className="flex min-h-[32px] items-center gap-1 rounded-lg bg-cyan-600 px-2.5 py-1 text-[11px] font-black text-white shadow hover:bg-cyan-500 sm:min-h-[36px] sm:gap-1.5 sm:rounded-xl sm:px-3 sm:py-1.5 sm:text-xs"
               >
-                <Microscope className="h-3.5 w-3.5" />
-                <span>Analyze Game</span>
+                <Microscope className="h-3 w-3 sm:h-3.5 sm:w-3.5" />
+                <span className="sm:hidden">Analyze</span>
+                <span className="hidden sm:inline">Analyze Game</span>
               </button>
             )}
-            <span className="flex items-center gap-1 text-amber-400 tabular-nums">
+            <span className="hidden items-center gap-1 text-amber-400 tabular-nums sm:flex">
               <Coins className="h-3.5 w-3.5" /> +{level.pointsReward} Pts
             </span>
-            <span className="flex items-center gap-1 text-pink-400 tabular-nums">
+            <span className="hidden items-center gap-1 text-pink-400 tabular-nums sm:flex">
               <Sparkles className="h-3.5 w-3.5" /> +{level.xpReward} XP
             </span>
           </div>
@@ -1182,9 +1244,15 @@ export const EndgameWorldArena: React.FC<EndgameWorldArenaProps> = ({
 
         {/* ── PHASE 2: LIVE AI CHESS ARENA ── */}
         {!analysisOpen && phase === 'playing' && (
-          <div className="grid grid-cols-1 gap-5 p-4 lg:grid-cols-12 sm:p-6">
-            <div className="flex flex-col items-center lg:col-span-7">
-              <div className="flex w-full max-w-[460px] items-stretch gap-2.5">
+          <div className="grid grid-cols-1 gap-3 p-2.5 sm:gap-5 sm:p-6 lg:grid-cols-12">
+            <div className="flex flex-col items-center gap-2 lg:col-span-7">
+              <MoveStreakBadge
+                streak={moveStreak}
+                rewardsActive
+                forceDark
+                className="order-2 w-full max-w-[460px] sm:order-1"
+              />
+              <div className="order-1 flex w-full max-w-[460px] items-stretch gap-2 sm:order-2 sm:gap-2.5">
                 <EvalBar evalCp={currentEvalCp} orientation={level.playerColor} />
                 <div className="relative aspect-square flex-1 overflow-hidden rounded-2xl shadow-2xl">
                   <ChessBoard
@@ -1194,13 +1262,14 @@ export const EndgameWorldArena: React.FC<EndgameWorldArenaProps> = ({
                     onMove={handleBoardMove}
                     preferences={prefs}
                     lastMove={lastMove}
+                    lastMovedPieces={endgameLastMovedPieces}
                     recommendedArrows={hintArrow ? [hintArrow] : []}
                   />
                 </div>
               </div>
 
               {/* Action controls */}
-              <div className="mt-3 flex w-full max-w-[460px] flex-wrap items-center justify-between gap-2">
+              <div className="order-3 mt-0.5 flex w-full max-w-[460px] flex-wrap items-center justify-between gap-2 sm:mt-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
@@ -1375,6 +1444,12 @@ export const EndgameWorldArena: React.FC<EndgameWorldArenaProps> = ({
                 <span className="rounded-lg bg-slate-900/80 px-3 py-1.5 text-slate-300">
                   Hints Used: {hintsUsed}
                 </span>
+                {moveStreak.best > 0 && (
+                  <span className="rounded-lg bg-amber-500/15 px-3 py-1.5 text-amber-300">
+                    Best Streak: {moveStreak.best}
+                    {moveStreak.totalBonusXp > 0 ? ` (+${moveStreak.totalBonusXp} XP)` : ''}
+                  </span>
+                )}
                 {rewardPayload && rewardPayload.xpAwarded > 0 && (
                   <span className="rounded-lg bg-pink-500/20 px-3 py-1.5 text-pink-300">
                     +{rewardPayload.xpAwarded} XP

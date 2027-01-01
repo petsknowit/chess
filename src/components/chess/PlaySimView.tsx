@@ -6,7 +6,9 @@ import {
   Clock,
   Compass,
   Cpu,
+  Flag,
   FlipVertical,
+  Handshake,
   History,
   Lightbulb,
   Play,
@@ -31,9 +33,32 @@ import { ChessBoard } from './ChessBoard.tsx';
 import { CoachPanel } from './CoachPanel.tsx';
 import { EvalBar } from './EvalBar.tsx';
 import { FeatureLockGate } from './FeatureLockGate.tsx';
+import { MoveStreakBadge } from './MoveStreakBadge.tsx';
 import { useFeatureUnlocks } from '../../context/FeatureUnlockContext.tsx';
 import { useChessShortcuts } from '../../hooks/useChessShortcuts.ts';
+import { academyApi, getAcademyToken } from '../../lib/api.ts';
+import {
+  clearEndedGameCoachData,
+  createGameSessionId,
+  detectChessGameEnd,
+  type ExplicitGameTermination,
+} from '../../chess/gameEndDetector.ts';
 import { OPENING_BOOK_REPLIES } from '../../chess/openings.ts';
+import {
+  applyMoveToLastMovedPieces,
+  computeLastMovedPiecesFromMoves,
+  EMPTY_LAST_MOVED_PIECES,
+  syncLastMovedWithPosition,
+  type LastMovedPieces,
+} from '../../chess/lastMovedPieces.ts';
+import {
+  applyEvaluatedMoveToStreak,
+  classifyMoveFromEngine,
+  INITIAL_MOVE_STREAK,
+  restoreMoveStreak,
+  toPersistedMoveStreak,
+  type MoveStreakState,
+} from '../../chess/moveStreaks.ts';
 import { playChessSound } from '../../chess/ranks.ts';
 import { evaluatePositionSimple, extractGameBlunders } from '../../chess/trainingHelpers.ts';
 import type {
@@ -133,6 +158,10 @@ const DEFAULT_TRAINING_CONFIG: TrainingPlatformConfig = {
   openingContinuationEnabled: true,
   premiumAnalysisOnly: false,
 };
+
+const STARTING_CHESS = new Chess();
+const STARTING_FEN = STARTING_CHESS.fen();
+const STARTING_LEGAL_MOVES = STARTING_CHESS.moves();
 
 function computeGameReport(moves: string[], evals: number[], playerColor: ColorSide) {
   let inaccuracies = 0;
@@ -252,6 +281,13 @@ export const PlaySimView: React.FC<PlaySimViewProps> = ({
   const [flipped, setFlipped] = useState<boolean>(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
 
+  const [gameSessionId, setGameSessionId] = useState<string>(() => createGameSessionId('arena'));
+  const [explicitTermination, setExplicitTermination] = useState<ExplicitGameTermination | null>(null);
+  const [confirmResign, setConfirmResign] = useState<boolean>(false);
+  const [hintBestSan, setHintBestSan] = useState<string | null>(null);
+  const [coachResetNotice, setCoachResetNotice] = useState<string | null>(null);
+  const [moveStreak, setMoveStreak] = useState<MoveStreakState>(INITIAL_MOVE_STREAK);
+
   // Replay / Analysis mode state
   const [selectedGameId, setSelectedGameId] = useState<string | null>(user.games[0]?.id || null);
   const [replayStep, setReplayStep] = useState<number>(0);
@@ -271,6 +307,26 @@ export const PlaySimView: React.FC<PlaySimViewProps> = ({
   const workerRef = useRef<Worker | null>(null);
   const pendingRef = useRef<Map<string, (res: EngineResponse) => void>>(new Map());
   const consumedContinuationRef = useRef<string | null>(null);
+  const hintReqGenRef = useRef<number>(0);
+  const engineReqGenRef = useRef<number>(0);
+  const clearedEndedSessionRef = useRef<Set<string>>(new Set());
+  const moveStreakRef = useRef<MoveStreakState>(INITIAL_MOVE_STREAK);
+  const streakBaselineRef = useRef<{ fen: string; evalCp: number; bestMove: string | null } | null>(null);
+  const streakHistoryRef = useRef<MoveStreakState[]>([]);
+  const awardedPliesRef = useRef<Set<number>>(new Set());
+
+  const updateMoveStreak = (next: MoveStreakState) => {
+    moveStreakRef.current = next;
+    setMoveStreak(next);
+  };
+
+  const resetMoveStreakState = (next: MoveStreakState = INITIAL_MOVE_STREAK) => {
+    moveStreakRef.current = next;
+    setMoveStreak(next);
+    streakBaselineRef.current = null;
+    streakHistoryRef.current = [];
+    awardedPliesRef.current = new Set();
+  };
 
   const getTcConfig = (tc: typeof timeControl): { base: number; inc: number } => {
     if (tc === '3+2') return { base: 180, inc: 2 };
@@ -305,13 +361,26 @@ export const PlaySimView: React.FC<PlaySimViewProps> = ({
       }
     };
     workerRef.current = worker;
+    // Pre-warm baseline evaluation for the starting board so Move 1 is graded immediately
+    const startGen = engineReqGenRef.current;
+    const initTimer = window.setTimeout(() => {
+      if (startGen === engineReqGenRef.current && history.length === 0) {
+        refreshStreakBaseline(fen, startGen);
+      }
+    }, 120);
     return () => {
+      window.clearTimeout(initTimer);
       worker.terminate();
       workerRef.current = null;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const askEngine = (targetFen: string, diff: DifficultyLevel): Promise<EngineResponse> => {
+  const askEngine = (
+    targetFen: string,
+    diff: DifficultyLevel,
+    options?: { useBook?: boolean; depthOverride?: number; timeBudgetMs?: number }
+  ): Promise<EngineResponse> => {
     return new Promise((resolve) => {
       if (!workerRef.current) {
         resolve({ id: 'none', bestMove: null, evalCp: 0, alternatives: [] });
@@ -319,16 +388,114 @@ export const PlaySimView: React.FC<PlaySimViewProps> = ({
       }
       const id = `eng_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       const key = targetFen.split(' ').slice(0, 4).join(' ');
-      const bookMoves = OPENING_BOOK_REPLIES[key] || [];
+      const bookMoves = options?.useBook === false ? undefined : OPENING_BOOK_REPLIES[key] || [];
       pendingRef.current.set(id, resolve);
       workerRef.current.postMessage({
         id,
         fen: targetFen,
         difficulty: diff,
         bookMoves,
-        depthOverride: cfg.engineThinkingDepth,
+        depthOverride: options?.depthOverride ?? cfg.engineThinkingDepth,
+        timeBudgetMs: options?.timeBudgetMs,
       });
     });
+  };
+
+  const analyzePositionTrueEval = (targetFen: string): Promise<EngineResponse> =>
+    askEngine(targetFen, 'advanced', {
+      useBook: false,
+      depthOverride: 2,
+      timeBudgetMs: 750,
+    });
+
+  const refreshStreakBaseline = (targetFen: string, myGen: number) => {
+    void analyzePositionTrueEval(targetFen).then((res) => {
+      if (myGen !== engineReqGenRef.current) return;
+      if (!res.bestMove && res.alternatives.length === 0) return;
+      streakBaselineRef.current = {
+        fen: targetFen,
+        evalCp: res.evalCp,
+        bestMove: res.alternatives[0]?.san || res.bestMove,
+      };
+    });
+  };
+
+  const evaluateMoveForStreak = async (params: {
+    fenBefore: string;
+    fenAfter: string;
+    san: string;
+    side: ColorSide;
+    plyIndex: number;
+    myGen: number;
+    awardXp: boolean;
+    knownAfterRes?: EngineResponse | null;
+    isCheckmate?: boolean;
+    isDraw?: boolean;
+  }): Promise<MoveStreakState> => {
+    const {
+      fenBefore,
+      fenAfter,
+      san,
+      side,
+      plyIndex,
+      myGen,
+      awardXp,
+      knownAfterRes,
+      isCheckmate,
+      isDraw,
+    } = params;
+
+    updateMoveStreak({ ...moveStreakRef.current, isAnalyzing: true });
+
+    let baseline = streakBaselineRef.current;
+    if (!baseline || baseline.fen !== fenBefore) {
+      const preRes = await analyzePositionTrueEval(fenBefore);
+      if (myGen !== engineReqGenRef.current) return moveStreakRef.current;
+      baseline = {
+        fen: fenBefore,
+        evalCp: preRes.evalCp,
+        bestMove: preRes.alternatives[0]?.san || preRes.bestMove,
+      };
+      streakBaselineRef.current = baseline;
+    }
+
+    let postEvalCp: number;
+    if (isCheckmate) {
+      postEvalCp = side === 'w' ? 99000 : -99000;
+    } else if (isDraw) {
+      postEvalCp = 0;
+    } else if (knownAfterRes && knownAfterRes.source === 'engine') {
+      postEvalCp = knownAfterRes.evalCp;
+    } else {
+      const postRes = await analyzePositionTrueEval(fenAfter);
+      if (myGen !== engineReqGenRef.current) return moveStreakRef.current;
+      postEvalCp = postRes.evalCp;
+    }
+
+    if (myGen !== engineReqGenRef.current) return moveStreakRef.current;
+
+    const classification = classifyMoveFromEngine({
+      side,
+      san,
+      bestSan: baseline.bestMove,
+      preEvalCp: baseline.evalCp,
+      postEvalCp,
+    });
+
+    const canAwardXp = awardXp && !awardedPliesRef.current.has(plyIndex);
+    streakHistoryRef.current.push(moveStreakRef.current);
+    const { next, xpAwarded } = applyEvaluatedMoveToStreak(
+      moveStreakRef.current,
+      classification,
+      { awardXp: canAwardXp }
+    );
+    updateMoveStreak(next);
+
+    if (xpAwarded > 0) {
+      awardedPliesRef.current.add(plyIndex);
+      onUpdateUser((prev) => prev, xpAwarded);
+    }
+    return next;
   };
 
   // Load exact opening continuation without resetting the board
@@ -346,6 +513,16 @@ export const PlaySimView: React.FC<PlaySimViewProps> = ({
     }
 
     const nextMode: PlayMode = initialContinuation.autoStartMode || 'ai_play';
+    engineReqGenRef.current += 1;
+    hintReqGenRef.current += 1;
+    const myGen = engineReqGenRef.current;
+    setGameSessionId(createGameSessionId('arena'));
+    setExplicitTermination(null);
+    setConfirmResign(false);
+    setHintBestSan(null);
+    setCoachResetNotice(null);
+    setClockFlagged(null);
+    resetMoveStreakState();
     setMode(nextMode);
     setPlayerColor(initialContinuation.playerColor);
     setFlipped(initialContinuation.playerColor === 'b');
@@ -375,6 +552,7 @@ export const PlaySimView: React.FC<PlaySimViewProps> = ({
     if ((nextMode === 'ai_play' || nextMode === 'middlegame') && safeChess.turn() !== initialContinuation.playerColor && !safeChess.isGameOver()) {
       setThinking(true);
       void askEngine(safeChess.fen(), difficulty).then((res) => {
+        if (myGen !== engineReqGenRef.current) return;
         if (res.bestMove) {
           const after = new Chess(safeChess.fen());
           const aiMove = after.move(res.bestMove);
@@ -385,10 +563,13 @@ export const PlaySimView: React.FC<PlaySimViewProps> = ({
             setEvalCp(res.evalCp);
             setEvalHistory((prev) => [...prev, res.evalCp]);
             setStatusMsg(`Continuing ${initialContinuation.openingName} — AI played ${aiMove.san}. Your turn.`);
+            refreshStreakBaseline(after.fen(), myGen);
           }
         }
         setThinking(false);
       });
+    } else if (!safeChess.isGameOver()) {
+      refreshStreakBaseline(safeChess.fen(), myGen);
     }
 
     onClearContinuation?.();
@@ -401,12 +582,33 @@ export const PlaySimView: React.FC<PlaySimViewProps> = ({
   );
 
   const chess = useMemo(() => new Chess(fen), [fen]);
-  const isOver = chess.isGameOver() || clockFlagged !== null;
+  const clockTermination: ExplicitGameTermination | null = useMemo(
+    () =>
+      clockFlagged
+        ? {
+            type: 'timeout',
+            winner: clockFlagged === 'w' ? 'b' : 'w',
+            reason: clockFlagged === 'w' ? 'White ran out of time' : 'Black ran out of time',
+          }
+        : null,
+    [clockFlagged]
+  );
+  const gameEnd = useMemo(
+    () => detectChessGameEnd(chess, explicitTermination || clockTermination),
+    [chess, explicitTermination, clockTermination]
+  );
+  const isOver = gameEnd.isEnded;
+  const claimableDrawCondition =
+    chess.isThreefoldRepetition()
+      ? 'threefold_repetition'
+      : typeof chess.isDrawByFiftyMoves === 'function' && chess.isDrawByFiftyMoves()
+      ? 'fifty_move_rule'
+      : null;
 
   // Countdown chess clock when unlocked and active
   useEffect(() => {
     if (!clocksUnlocked || timeControl === 'none' || mode === 'replay' || mode === 'free_play') return;
-    if (chess.isGameOver() || clockFlagged || history.length === 0) return;
+    if (isOver || history.length === 0) return;
     const turn = chess.turn();
     const timer = window.setInterval(() => {
       if (turn === 'w') {
@@ -430,19 +632,21 @@ export const PlaySimView: React.FC<PlaySimViewProps> = ({
       }
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [clocksUnlocked, timeControl, mode, fen, history.length, clockFlagged]);
+  }, [clocksUnlocked, timeControl, mode, fen, history.length, isOver]);
 
   const persistActiveGame = (
     nextFen: string,
     nextHistory: string[],
     nextEvals: number[],
     nextMode: PlayMode,
-    nextColor: ColorSide
+    nextColor: ColorSide,
+    streakOverride?: MoveStreakState
   ) => {
     if (nextMode === 'replay' || nextHistory.length === 0) return;
     const c = new Chess(nextFen);
-    if (c.isGameOver()) return;
+    if (detectChessGameEnd(c, explicitTermination || clockTermination).isEnded) return;
     const save: ActiveGameSave = {
+      gameSessionId,
       fen: nextFen,
       pgn: c.pgn(),
       history: nextHistory,
@@ -454,6 +658,7 @@ export const PlaySimView: React.FC<PlaySimViewProps> = ({
       openingName:
         activeOpeningCtx?.openingName || (nextMode === 'simulator' ? activeOpening?.name || 'Opening Simulator' : 'Practice Arena'),
       variationName: activeOpeningCtx?.variationName,
+      moveStreak: toPersistedMoveStreak(streakOverride || moveStreakRef.current),
       updatedAt: new Date().toISOString(),
     };
     onUpdateUser((prev) => ({ ...prev, activeGame: save }));
@@ -464,6 +669,16 @@ export const PlaySimView: React.FC<PlaySimViewProps> = ({
     if (!saved) return;
     try {
       const c = new Chess(saved.fen);
+      engineReqGenRef.current += 1;
+      hintReqGenRef.current += 1;
+      const myGen = engineReqGenRef.current;
+      setGameSessionId(saved.gameSessionId || createGameSessionId('arena'));
+      setExplicitTermination(null);
+      setConfirmResign(false);
+      setHintBestSan(null);
+      setCoachResetNotice(null);
+      setClockFlagged(null);
+      resetMoveStreakState(restoreMoveStreak(saved.moveStreak));
       setMode(saved.mode);
       setPlayerColor(saved.playerColor);
       setDifficulty(saved.difficulty);
@@ -480,20 +695,33 @@ export const PlaySimView: React.FC<PlaySimViewProps> = ({
         variationName: saved.variationName,
       });
       setStatusMsg(`Resumed ${saved.openingName} at move ${Math.ceil((saved.history.length + 1) / 2)}.`);
+      if (!c.isGameOver()) {
+        refreshStreakBaseline(c.fen(), myGen);
+      }
     } catch {
       onUpdateUser((prev) => ({ ...prev, activeGame: null }));
     }
   };
 
-  const finalizeGameIfOver = (gameChess: Chess, moves: string[], evals: number[]) => {
-    if (!gameChess.isGameOver() || gameSaved) return;
+  const finalizeGameIfOver = (
+    gameChess: Chess,
+    moves: string[],
+    evals: number[],
+    terminationOverride?: ExplicitGameTermination | null
+  ) => {
+    const endInfo = detectChessGameEnd(gameChess, terminationOverride);
+    if (!endInfo.isEnded || gameSaved) return;
     setGameSaved(true);
-    const reason = getGameEndReason(gameChess);
+    const reason = endInfo.reason || getGameEndReason(gameChess);
     let result: 'win' | 'loss' | 'draw' = 'draw';
-    if (gameChess.isCheckmate()) {
-      const winner = gameChess.turn() === 'w' ? 'b' : 'w';
-      result = winner === playerColor ? 'win' : 'loss';
-      setStatusMsg(result === 'win' ? 'Checkmate! You win the game.' : 'Checkmate! Opponent wins this round.');
+    if (endInfo.winner === 'w' || endInfo.winner === 'b') {
+      result = endInfo.winner === playerColor ? 'win' : 'loss';
+      if (endInfo.condition === 'checkmate') {
+        setStatusMsg(result === 'win' ? 'Checkmate! You win the game.' : 'Checkmate! Opponent wins this round.');
+      } else {
+        const winnerLabel = endInfo.winner === 'w' ? 'White' : 'Black';
+        setStatusMsg(`Game over — ${reason}. ${winnerLabel} wins.`);
+      }
     } else {
       setStatusMsg(`Game over — ${reason}.`);
     }
@@ -524,6 +752,8 @@ export const PlaySimView: React.FC<PlaySimViewProps> = ({
       blunders: report.blunders,
       missedOpportunities: report.missedOpportunities,
       bestMovesCount: report.bestMovesCount,
+      bestStreak: moveStreakRef.current.best,
+      streakBonusXp: moveStreakRef.current.totalBonusXp,
       bestMove: moves[0] || '—',
       biggestMistake: report.biggestMistake,
       recommendation:
@@ -571,14 +801,54 @@ export const PlaySimView: React.FC<PlaySimViewProps> = ({
     setReplayStep(0);
   };
 
+  // Finalize clock-flag timeout cleanly into official game history
+  useEffect(() => {
+    if (!clockFlagged || gameSaved) return;
+    finalizeGameIfOver(chess, history, evalHistory, clockTermination);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clockFlagged]);
+
+  // Automatically clear all ended-game data from the AI Chess Coach when a game officially ends
+  useEffect(() => {
+    if (!gameEnd.isEnded) return;
+    hintReqGenRef.current += 1;
+    engineReqGenRef.current += 1;
+    setThinking(false);
+    setHintArrow(null);
+    setHintBestSan(null);
+    setShowThreats(false);
+    setConfirmResign(false);
+
+    if (clearedEndedSessionRef.current.has(gameSessionId)) return;
+    clearedEndedSessionRef.current.add(gameSessionId);
+
+    clearEndedGameCoachData(gameSessionId, gameEnd.condition || 'automatic_draw', gameEnd.reason);
+    if (getAcademyToken()) {
+      void academyApi.clearEndedGameCoach(gameSessionId).catch(() => {});
+    }
+    setCoachResetNotice(
+      `${gameEnd.reason || 'Game ended'} — ended-game Coach data cleared and ready for a new game.`
+    );
+  }, [gameEnd.isEnded, gameEnd.condition, gameEnd.reason, gameSessionId]);
+
   const resetGame = (color = playerColor, diff = difficulty, clearCtx = true) => {
     const start = new Chess();
+    engineReqGenRef.current += 1;
+    hintReqGenRef.current += 1;
+    const myGen = engineReqGenRef.current;
+    setGameSessionId(createGameSessionId('arena'));
+    setExplicitTermination(null);
+    setConfirmResign(false);
+    setHintBestSan(null);
+    setCoachResetNotice(null);
+    resetMoveStreakState();
     setFen(start.fen());
     setHistory([]);
     setEvalHistory([0]);
     setLastMove(null);
     setEvalCp(0);
     setHintArrow(null);
+    setThinking(false);
     setGameSaved(false);
     setSimMatches(0);
     setSimMoves(0);
@@ -603,6 +873,7 @@ export const PlaySimView: React.FC<PlaySimViewProps> = ({
       setThinking(true);
       setTimeout(async () => {
         const res = await askEngine(start.fen(), diff);
+        if (myGen !== engineReqGenRef.current) return;
         if (res.bestMove) {
           const c = new Chess(start.fen());
           const m = c.move(res.bestMove);
@@ -614,11 +885,48 @@ export const PlaySimView: React.FC<PlaySimViewProps> = ({
             setEvalHistory([0, res.evalCp]);
             setStatusMsg(`AI played ${m.san}${res.source === 'opening_book' ? ' (theory)' : ''}. Your turn.`);
             playChessSound('move', user.preferences.soundEnabled);
+            refreshStreakBaseline(c.fen(), myGen);
           }
         }
         setThinking(false);
       }, 280);
+    } else {
+      refreshStreakBaseline(start.fen(), myGen);
     }
+  };
+
+  const handleResign = () => {
+    if (isOver) return;
+    const loserSide: ColorSide =
+      mode === 'local_2p' || mode === 'free_play' ? chess.turn() : playerColor;
+    const winnerSide: ColorSide = loserSide === 'w' ? 'b' : 'w';
+    const termination: ExplicitGameTermination = {
+      type: 'resignation',
+      winner: winnerSide,
+      reason: `${loserSide === 'w' ? 'White' : 'Black'} resigned`,
+    };
+    setConfirmResign(false);
+    setExplicitTermination(termination);
+    finalizeGameIfOver(chess, history, evalHistory, termination);
+  };
+
+  const handleAgreeOrClaimDraw = () => {
+    if (isOver) return;
+    const termination: ExplicitGameTermination = claimableDrawCondition
+      ? {
+          type: claimableDrawCondition,
+          reason:
+            claimableDrawCondition === 'threefold_repetition'
+              ? 'Threefold repetition (Draw claimed)'
+              : 'Fifty-move rule (Draw claimed)',
+        }
+      : {
+          type: 'draw_agreement',
+          reason: 'Draw by agreement',
+        };
+    setConfirmResign(false);
+    setExplicitTermination(termination);
+    finalizeGameIfOver(chess, history, evalHistory, termination);
   };
 
   const handlePlayerMove = (from: string, to: string, promotion?: string): boolean => {
@@ -635,7 +943,9 @@ export const PlaySimView: React.FC<PlaySimViewProps> = ({
     }
     if (!moved) return false;
 
+    const myGen = engineReqGenRef.current;
     setHintArrow(null);
+    setHintBestSan(null);
     playChessSound(moved.captured ? 'capture' : next.inCheck() ? 'check' : 'move', user.preferences.soundEnabled);
 
     const newHistory = [...history, moved.san];
@@ -653,20 +963,52 @@ export const PlaySimView: React.FC<PlaySimViewProps> = ({
       }
     }
 
+    const fenBeforeMove = fen;
+    const plyIndex = history.length;
+
     if (next.isGameOver()) {
-      finalizeGameIfOver(next, newHistory, approxEvals);
+      void evaluateMoveForStreak({
+        fenBefore: fenBeforeMove,
+        fenAfter: next.fen(),
+        san: moved.san,
+        side: moved.color,
+        plyIndex,
+        myGen,
+        awardXp: !bothSidesManual,
+        isCheckmate: next.isCheckmate(),
+        isDraw: next.isDraw() || next.isStalemate(),
+      }).finally(() => {
+        finalizeGameIfOver(next, newHistory, approxEvals);
+      });
       return true;
     }
 
     if (bothSidesManual) {
       const turnLabel = next.turn() === 'w' ? 'White' : 'Black';
       setStatusMsg(`${moved.san} played. ${turnLabel} to move.`);
-      // Quick non-blocking eval refresh
-      void askEngine(next.fen(), 'easy').then((res) => {
+      // Quick non-blocking true engine eval refresh + streak check (no XP farm in local/free play)
+      void analyzePositionTrueEval(next.fen()).then(async (res) => {
+        if (myGen !== engineReqGenRef.current) return;
         setEvalCp(res.evalCp);
         const updatedEvals = [...evalHistory, res.evalCp];
         setEvalHistory(updatedEvals);
-        persistActiveGame(next.fen(), newHistory, updatedEvals, mode, playerColor);
+        const nextStreak = await evaluateMoveForStreak({
+          fenBefore: fenBeforeMove,
+          fenAfter: next.fen(),
+          san: moved.san,
+          side: moved.color,
+          plyIndex,
+          myGen,
+          awardXp: false,
+          knownAfterRes: res,
+        });
+        if (myGen !== engineReqGenRef.current) return;
+        streakBaselineRef.current = {
+          fen: next.fen(),
+          evalCp: res.evalCp,
+          bestMove: res.alternatives[0]?.san || res.bestMove,
+        };
+        persistActiveGame(next.fen(), newHistory, updatedEvals, mode, playerColor, nextStreak);
       });
       return true;
     }
@@ -688,7 +1030,29 @@ export const PlaySimView: React.FC<PlaySimViewProps> = ({
     }
 
     setThinking(true);
-    void askEngine(next.fen(), difficulty).then((res) => {
+    void askEngine(next.fen(), difficulty).then(async (res) => {
+      if (myGen !== engineReqGenRef.current) {
+        setThinking(false);
+        return;
+      }
+      const nextStreak = await evaluateMoveForStreak({
+        fenBefore: fenBeforeMove,
+        fenAfter: next.fen(),
+        san: moved.san,
+        side: moved.color,
+        plyIndex,
+        myGen,
+        awardXp: true,
+        knownAfterRes:
+          res.source === 'engine' && (difficulty === 'advanced' || difficulty === 'expert')
+            ? res
+            : null,
+      });
+      if (myGen !== engineReqGenRef.current) {
+        setThinking(false);
+        return;
+      }
+
       const chosenSan = personalitiesUnlocked ? choosePersonalityMove(res, aiPersonality) : res.bestMove;
       if (chosenSan) {
         const afterAi = new Chess(next.fen());
@@ -709,7 +1073,8 @@ export const PlaySimView: React.FC<PlaySimViewProps> = ({
           if (afterAi.isGameOver()) {
             finalizeGameIfOver(afterAi, updatedHistory, updatedEvals);
           } else {
-            persistActiveGame(afterAi.fen(), updatedHistory, updatedEvals, mode, playerColor);
+            persistActiveGame(afterAi.fen(), updatedHistory, updatedEvals, mode, playerColor, nextStreak);
+            refreshStreakBaseline(afterAi.fen(), myGen);
           }
         }
       }
@@ -720,7 +1085,7 @@ export const PlaySimView: React.FC<PlaySimViewProps> = ({
 
   const handleUndo = () => {
     const step = mode === 'local_2p' || mode === 'free_play' ? 1 : 2;
-    if (history.length < step || thinking) return;
+    if (history.length < step || thinking || isOver) return;
     const baseFen = activeOpeningCtx ? new Chess().fen() : new Chess().fen();
     const replay = new Chess(baseFen);
     const target = history.slice(0, -step);
@@ -737,19 +1102,30 @@ export const PlaySimView: React.FC<PlaySimViewProps> = ({
       setStatusMsg('Cannot undo past a custom loaded position.');
       return;
     }
+    engineReqGenRef.current += 1;
+    const myGen = engineReqGenRef.current;
+    const prevStreak = streakHistoryRef.current.pop();
+    if (prevStreak) {
+      updateMoveStreak({ ...prevStreak, isAnalyzing: false });
+    }
     setFen(replay.fen());
     setHistory(target);
     setEvalHistory((prev) => prev.slice(0, Math.max(1, target.length + 1)));
     setLastMove(null);
     setHintArrow(null);
+    setHintBestSan(null);
     setStatusMsg(`Undid last ${step === 1 ? 'move' : 'turn'}.`);
+    refreshStreakBaseline(replay.fen(), myGen);
   };
 
   const handleHint = async () => {
     if (thinking || isOver) return;
+    const myHintGen = ++hintReqGenRef.current;
     const res = await askEngine(fen, allowedDifficulties[allowedDifficulties.length - 1] || 'expert');
+    if (myHintGen !== hintReqGenRef.current) return;
     if (res.from && res.to && res.bestMove) {
       setHintArrow({ from: res.from, to: res.to, color: '#38BDF8' });
+      setHintBestSan(res.bestMove);
       const alts = res.alternatives.slice(1, 3).map((a) => a.san).join(', ');
       setStatusMsg(
         `Best move: ${res.bestMove} (${(res.evalCp / 100).toFixed(2)})${alts ? ` · Alternatives: ${alts}` : ''}`
@@ -765,23 +1141,46 @@ export const PlaySimView: React.FC<PlaySimViewProps> = ({
 
   const whiteBarPct = Math.min(95, Math.max(5, 50 + (evalCp / 800) * 45));
 
+  const liveLastMovedPieces = useMemo(
+    () => computeLastMovedPiecesFromMoves(history),
+    [history]
+  );
+
   const activeReplayGame = user.games.find((g) => g.id === selectedGameId) || user.games[0] || null;
   const replayTimeline = useMemo(() => {
-    if (!activeReplayGame) return { fens: [new Chess().fen()], lastMoves: [null] as ({ from: string; to: string } | null)[] };
+    if (!activeReplayGame) {
+      return {
+        fens: [new Chess().fen()],
+        lastMoves: [null] as ({ from: string; to: string } | null)[],
+        lastMovedPieces: [EMPTY_LAST_MOVED_PIECES] as LastMovedPieces[],
+      };
+    }
     const c = new Chess();
     const fens = [c.fen()];
     const lastMoves: ({ from: string; to: string } | null)[] = [null];
+    const lastMovedPieces: LastMovedPieces[] = [EMPTY_LAST_MOVED_PIECES];
+    let tracked: LastMovedPieces = EMPTY_LAST_MOVED_PIECES;
     for (const san of activeReplayGame.moves) {
       try {
         const m = c.move(san);
         if (!m) break;
+        tracked = syncLastMovedWithPosition(
+          c,
+          applyMoveToLastMovedPieces(tracked, {
+            color: m.color,
+            from: m.from,
+            to: m.to,
+            flags: m.flags,
+          })
+        );
         fens.push(c.fen());
         lastMoves.push({ from: m.from, to: m.to });
+        lastMovedPieces.push(tracked);
       } catch {
         break;
       }
     }
-    return { fens, lastMoves };
+    return { fens, lastMoves, lastMovedPieces };
   }, [activeReplayGame]);
 
   const evalChartData = useMemo(() => {
@@ -929,18 +1328,18 @@ export const PlaySimView: React.FC<PlaySimViewProps> = ({
   }, [activeReplayGame]);
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+    <div className="space-y-2.5 sm:space-y-5">
+      <div className="flex flex-col gap-1.5 sm:gap-3 lg:flex-row lg:items-center lg:justify-between">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-[#F8FAFC]">
+          <h1 className="text-lg font-bold tracking-tight text-slate-900 sm:text-2xl dark:text-[#F8FAFC]">
             Practice &amp; Analysis Arena
           </h1>
-          <p className="text-xs text-slate-600 dark:text-[#AAB7C9]">
+          <p className="hidden text-xs text-slate-600 sm:block dark:text-[#AAB7C9]">
             Continue directly from any opening, play vs engine or local 2-player, save unfinished games, and run full post-game reports.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-200 bg-white p-1 dark:border-slate-700/60 dark:bg-[#182235]">
+        <div className="flex flex-nowrap items-center gap-1 overflow-x-auto rounded-xl border border-slate-200 bg-white p-1 [scrollbar-width:none] sm:flex-wrap sm:gap-1.5 dark:border-slate-700/60 dark:bg-[#182235]">
           {modeTabs.map(({ id, label, icon: Icon }) => (
             <button
               key={id}
@@ -949,13 +1348,13 @@ export const PlaySimView: React.FC<PlaySimViewProps> = ({
                 setMode(id);
                 setReplaySuggestion(null);
               }}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
+              className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 py-1 text-[11px] font-semibold transition sm:gap-1.5 sm:px-2.5 sm:py-1.5 sm:text-xs ${
                 mode === id
                   ? 'bg-[#E5B85C] text-[#101827]'
                   : 'text-slate-600 hover:text-slate-900 dark:text-[#AAB7C9] dark:hover:text-white'
               }`}
             >
-              <Icon className="h-3.5 w-3.5" />
+              <Icon className="h-3 w-3 sm:h-3.5 sm:w-3.5" />
               {label}
             </button>
           ))}
@@ -963,7 +1362,7 @@ export const PlaySimView: React.FC<PlaySimViewProps> = ({
             <button
               type="button"
               onClick={() => onNavigate('rooms')}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:border-[#E5B85C] dark:border-slate-700 dark:text-[#E5B85C]"
+              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-700 transition hover:border-[#E5B85C] sm:gap-1.5 sm:px-2.5 sm:py-1.5 sm:text-xs dark:border-slate-700 dark:text-[#E5B85C]"
             >
               Online Rooms
             </button>
@@ -973,12 +1372,12 @@ export const PlaySimView: React.FC<PlaySimViewProps> = ({
 
       {/* Resume Unfinished Game Banner */}
       {user.activeGame && history.length === 0 && mode !== 'replay' && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E5B85C]/40 bg-[#E5B85C]/10 px-4 py-3 text-xs">
-          <div>
-            <p className="font-bold text-slate-900 dark:text-[#F8FAFC]">
-              Unfinished Game Available · {user.activeGame.openingName}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E5B85C]/40 bg-[#E5B85C]/10 px-3 py-2 text-[11px] sm:gap-3 sm:px-4 sm:py-3 sm:text-xs">
+          <div className="min-w-0">
+            <p className="truncate font-bold text-slate-900 dark:text-[#F8FAFC]">
+              Resume · {user.activeGame.openingName}
             </p>
-            <p className="text-slate-600 dark:text-[#CBD5E1]">
+            <p className="hidden text-slate-600 sm:block dark:text-[#CBD5E1]">
               {user.activeGame.history.length} moves saved ({user.activeGame.mode.replace('_', ' ')}). Resume from the exact position.
             </p>
           </div>
@@ -1012,6 +1411,11 @@ export const PlaySimView: React.FC<PlaySimViewProps> = ({
                   interactive={false}
                   preferences={user.preferences}
                   lastMove={replayTimeline.lastMoves[Math.min(replayStep, replayTimeline.lastMoves.length - 1)]}
+                  lastMovedPieces={
+                    replayTimeline.lastMovedPieces[
+                      Math.min(replayStep, replayTimeline.lastMovedPieces.length - 1)
+                    ]
+                  }
                   showThreats={showThreats}
                 />
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 dark:border-slate-700/60 dark:bg-[#202D42]">
@@ -1127,6 +1531,19 @@ export const PlaySimView: React.FC<PlaySimViewProps> = ({
                     </div>
                   </div>
 
+                  {typeof activeReplayGame.bestStreak === 'number' && activeReplayGame.bestStreak > 0 && (
+                    <div className="mt-2.5 flex items-center justify-between rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-[11px]">
+                      <span className="font-semibold text-amber-800 dark:text-amber-200">
+                        Best Move Streak: <strong className="font-mono font-black tabular-nums">{activeReplayGame.bestStreak}</strong>
+                      </span>
+                      {typeof activeReplayGame.streakBonusXp === 'number' && activeReplayGame.streakBonusXp > 0 && (
+                        <span className="font-mono font-bold text-emerald-700 dark:text-emerald-300">
+                          +{activeReplayGame.streakBonusXp} XP bonus
+                        </span>
+                      )}
+                    </div>
+                  )}
+
                   <p className="mt-3 text-xs text-slate-600 dark:text-[#AAB7C9]">
                     <strong className="text-slate-900 dark:text-[#F8FAFC]">Largest swing:</strong> {activeReplayGame.biggestMistake}
                   </p>
@@ -1237,21 +1654,32 @@ export const PlaySimView: React.FC<PlaySimViewProps> = ({
           <div className="mx-auto flex w-full min-w-0 trainer-stage-width gap-2 lg:col-span-6 lg:mx-0">
             <EvalBar evalCp={evalCp} orientation={flipped ? 'b' : 'w'} variant="vertical" className="hidden sm:flex" />
 
-            <div className="min-w-0 flex-1 space-y-2.5">
-              <EvalBar evalCp={evalCp} orientation={flipped ? 'b' : 'w'} variant="horizontal" className="sm:hidden" />
-              <ChessBoard
-                fen={fen}
-                orientation={flipped ? 'b' : 'w'}
-                interactive={!thinking && !isOver && (mode === 'local_2p' || mode === 'free_play' || chess.turn() === playerColor)}
-                onMove={handlePlayerMove}
-                preferences={user.preferences}
-                lastMove={lastMove}
-                showThreats={showThreats}
-                recommendedArrows={hintArrow ? [hintArrow] : []}
-              />
+            <div className="flex min-w-0 flex-1 flex-col gap-1.5 sm:gap-2.5">
+              <EvalBar evalCp={evalCp} orientation={flipped ? 'b' : 'w'} variant="horizontal" className="order-1 sm:hidden" />
+              <div className="order-3 sm:order-1">
+                <MoveStreakBadge
+                  streak={moveStreak}
+                  rewardsActive={mode !== 'local_2p' && mode !== 'free_play'}
+                  modeLabel={mode === 'free_play' ? 'Free Play' : mode === 'local_2p' ? '2-Player' : undefined}
+                />
+              </div>
+              <div className="order-2">
+                <ChessBoard
+                  fen={fen}
+                  orientation={flipped ? 'b' : 'w'}
+                  interactive={!thinking && !isOver && (mode === 'local_2p' || mode === 'free_play' || chess.turn() === playerColor)}
+                  onMove={handlePlayerMove}
+                  preferences={user.preferences}
+                  lastMove={lastMove}
+                  lastMovedPieces={liveLastMovedPieces}
+                  showThreats={showThreats}
+                  recommendedArrows={hintArrow ? [hintArrow] : []}
+                />
+              </div>
 
               {/* Gated: Playable Chess Clocks */}
               {mode !== 'free_play' && (
+                <div className="order-4">
                 <FeatureLockGate featureId="chess_clocks" compact>
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-700/60 dark:bg-[#202D42]">
                     <div className="flex items-center gap-1.5">
@@ -1292,9 +1720,10 @@ export const PlaySimView: React.FC<PlaySimViewProps> = ({
                     )}
                   </div>
                 </FeatureLockGate>
+                </div>
               )}
 
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 dark:border-slate-700/60 dark:bg-[#202D42]">
+              <div className="order-5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 dark:border-slate-700/60 dark:bg-[#202D42]">
                 <span className="font-mono text-xs font-semibold tabular-nums text-slate-700 dark:text-[#E5B85C]">
                   Eval: {evalCp >= 0 ? '+' : ''}{(evalCp / 100).toFixed(2)}
                 </span>
@@ -1339,6 +1768,44 @@ export const PlaySimView: React.FC<PlaySimViewProps> = ({
                   >
                     <FlipVertical className="h-3.5 w-3.5" /> Flip
                   </button>
+                  {!isOver && history.length > 0 && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={handleAgreeOrClaimDraw}
+                        className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:border-[#E5B85C] sm:min-h-[34px] dark:border-slate-600/60 dark:text-[#AAB7C9]"
+                      >
+                        <Handshake className="h-3.5 w-3.5" />
+                        {claimableDrawCondition ? 'Claim Draw' : 'Draw'}
+                      </button>
+                      {confirmResign ? (
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={handleResign}
+                            className="inline-flex min-h-[38px] items-center rounded-lg bg-[#EF4444] px-2.5 py-1 text-xs font-semibold text-white sm:min-h-[34px]"
+                          >
+                            Confirm Resign
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmResign(false)}
+                            className="inline-flex min-h-[38px] items-center rounded-lg border border-slate-300 px-2 py-1 text-xs text-slate-600 sm:min-h-[34px] dark:border-slate-600 dark:text-[#AAB7C9]"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmResign(true)}
+                          className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-red-300/70 px-2.5 py-1 text-xs font-medium text-[#EF4444] hover:bg-red-500/10 sm:min-h-[34px]"
+                        >
+                          <Flag className="h-3.5 w-3.5" /> Resign
+                        </button>
+                      )}
+                    </>
+                  )}
                   <button
                     type="button"
                     onClick={() => resetGame(playerColor, difficulty, true)}
@@ -1519,13 +1986,20 @@ export const PlaySimView: React.FC<PlaySimViewProps> = ({
             </div>
 
             <CoachPanel
-              fen={fen}
-              moves={history}
-              legalMoves={chess.moves()}
+              fen={isOver ? STARTING_FEN : fen}
+              moves={isOver ? [] : history}
+              legalMoves={isOver ? STARTING_LEGAL_MOVES : chess.moves()}
               openingName={
-                activeOpeningCtx?.openingName || (mode === 'simulator' ? activeOpening?.name : 'Practice Arena')
+                isOver
+                  ? 'New Coaching Session'
+                  : activeOpeningCtx?.openingName || (mode === 'simulator' ? activeOpening?.name : 'Practice Arena')
               }
-              evalCp={evalCp}
+              evalCp={isOver ? undefined : evalCp}
+              bestMove={isOver ? null : hintBestSan}
+              gameSessionId={gameSessionId}
+              isLiveGame
+              isGameEnded={isOver}
+              endedNotice={isOver ? coachResetNotice : null}
             />
           </div>
         </div>

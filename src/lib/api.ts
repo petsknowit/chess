@@ -148,18 +148,23 @@ export const academyApi = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  askCoach: (payload: {
-    question: string;
-    fen: string;
-    moves: string[];
-    openingName?: string;
-    evalCp?: number;
-    bestMove?: string | null;
-    legalMoves: string[];
-  }) =>
+  askCoach: (
+    payload: {
+      question: string;
+      fen: string;
+      moves: string[];
+      openingName?: string;
+      evalCp?: number;
+      bestMove?: string | null;
+      legalMoves: string[];
+      history?: { role: 'user' | 'assistant'; content: string }[];
+    },
+    signal?: AbortSignal
+  ) =>
     req<{ answer: string; source: 'gemini' }>('/api/coach', {
       method: 'POST',
       body: JSON.stringify(payload),
+      signal,
     }),
 
   // Points & Unlocks & Tutorials
@@ -1832,30 +1837,41 @@ export const academyApi = {
         fen: string;
         openingName: string;
         questionCount: number;
+        gameSessionId?: string | null;
         messages: { role: 'user' | 'assistant'; content: string; mode?: string; createdAt: string }[];
         createdAt: string;
         updatedAt: string;
       }[];
     }>('/api/coach/sessions'),
-  askCoachSession: (payload: {
-    sessionId?: string;
-    question: string;
-    mode?: 'general' | 'explain_position' | 'review_mistake' | 'suggest_plan' | 'compare_moves' | 'endgame_plan';
-    fen: string;
-    moves?: string[];
-    openingName?: string;
-    evalCp?: number;
-    bestMove?: string | null;
-  }) =>
+  askCoachSession: (
+    payload: {
+      sessionId?: string;
+      gameSessionId?: string | null;
+      question: string;
+      mode?: 'general' | 'explain_position' | 'review_mistake' | 'suggest_plan' | 'compare_moves' | 'endgame_plan';
+      fen: string;
+      moves?: string[];
+      openingName?: string;
+      evalCp?: number;
+      bestMove?: string | null;
+    },
+    signal?: AbortSignal
+  ) =>
     req<{
       sessionId: string;
+      gameSessionId?: string | null;
       title: string;
       answer: string;
       messages: { role: 'user' | 'assistant'; content: string; mode?: string; createdAt: string }[];
       usedToday: number;
       dailyLimit: number;
       isUnlimited: boolean;
-    }>('/api/coach/ask', { method: 'POST', body: JSON.stringify(payload) }),
+    }>('/api/coach/ask', { method: 'POST', body: JSON.stringify(payload), signal }),
+  clearEndedGameCoach: (gameSessionId: string) =>
+    req<{ ok: boolean; clearedCount: number }>('/api/coach/clear-ended-game', {
+      method: 'POST',
+      body: JSON.stringify({ gameSessionId }),
+    }),
   deleteCoachSession: (id: string) =>
     req<{ ok: boolean }>(`/api/coach/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 

@@ -36,6 +36,12 @@ import { OpeningBreakdownView } from './OpeningBreakdownView.tsx';
 import { OpeningTopMovePanel, type OpeningHintDetails } from './OpeningTopMovePanel.tsx';
 import { academyApi } from '../../lib/api.ts';
 import { computeStyleMatch, getOpeningBreakdown } from '../../chess/openingBreakdowns.ts';
+import {
+  applyMoveToLastMovedPieces,
+  EMPTY_LAST_MOVED_PIECES,
+  syncLastMovedWithPosition,
+  type LastMovedPieces,
+} from '../../chess/lastMovedPieces.ts';
 import { computeMasteryScore, playChessSound } from '../../chess/ranks.ts';
 import {
   getAllowanceExhaustedMessage,
@@ -294,25 +300,45 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
 
   // Precompute FENs for the active variation line using chess.js
   const variationTimeline = useMemo(() => {
-    if (!selectedVariation) return { fens: [new Chess().fen()], lastMoves: [null] as ({ from: string; to: string } | null)[] };
+    if (!selectedVariation) {
+      return {
+        fens: [new Chess().fen()],
+        lastMoves: [null] as ({ from: string; to: string } | null)[],
+        lastMovedPieces: [EMPTY_LAST_MOVED_PIECES] as LastMovedPieces[],
+      };
+    }
     const chess = new Chess();
     const fens = [chess.fen()];
     const lastMoves: ({ from: string; to: string } | null)[] = [null];
+    const lastMovedPieces: LastMovedPieces[] = [EMPTY_LAST_MOVED_PIECES];
+    let tracked: LastMovedPieces = EMPTY_LAST_MOVED_PIECES;
     for (const m of selectedVariation.moves) {
       try {
         const res = chess.move(m.san);
         if (!res) break;
+        tracked = syncLastMovedWithPosition(
+          chess,
+          applyMoveToLastMovedPieces(tracked, {
+            color: res.color,
+            from: res.from,
+            to: res.to,
+            flags: res.flags,
+          })
+        );
         fens.push(chess.fen());
         lastMoves.push({ from: res.from, to: res.to });
+        lastMovedPieces.push(tracked);
       } catch {
         break;
       }
     }
-    return { fens, lastMoves };
+    return { fens, lastMoves, lastMovedPieces };
   }, [selectedVariation]);
 
   const currentFen = variationTimeline.fens[Math.min(stepIdx, variationTimeline.fens.length - 1)];
   const currentLastMove = variationTimeline.lastMoves[Math.min(stepIdx, variationTimeline.lastMoves.length - 1)];
+  const currentLastMovedPieces =
+    variationTimeline.lastMovedPieces[Math.min(stepIdx, variationTimeline.lastMovedPieces.length - 1)];
   const activeAnnotation =
     selectedVariation && stepIdx > 0 ? selectedVariation.moves[stepIdx - 1] : null;
   const nextExpectedMove =
@@ -1835,10 +1861,10 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
     : null;
 
   return (
-    <div className="w-full min-w-0 overflow-x-clip pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-0">
-      <div className="space-y-2 sm:space-y-3 lg:space-y-4">
+    <div className="w-full min-w-0 overflow-x-clip pb-[max(4rem,env(safe-area-inset-bottom))] lg:pb-0">
+      <div className="space-y-1.5 sm:space-y-3 lg:space-y-4">
         {isPreviewing && (
-          <div className="flex items-center justify-between gap-2 rounded-xl border border-[#E5B85C]/50 bg-[#E5B85C]/10 px-2.5 py-1.5 text-[11px] sm:px-4 sm:py-2.5 sm:text-xs">
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-[#E5B85C]/50 bg-[#E5B85C]/10 px-2.5 py-1 text-[11px] sm:px-4 sm:py-2.5 sm:text-xs">
             <span className="truncate font-medium text-amber-800 dark:text-[#E5B85C]">
               Preview · {selectedOpening.name} ({selectedOpening.requiredPoints ?? 0} pts to unlock)
             </span>
@@ -1857,24 +1883,24 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
         )}
 
         {/* Compact Mobile Top Bar / Full Desktop Header */}
-        <div className="flex flex-col gap-1.5 sm:gap-2.5 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex flex-col gap-1 sm:gap-2.5 lg:flex-row lg:items-center lg:justify-between">
           {/* Row 1: Back + Title + Mobile Quick Controls */}
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-center gap-1.5 min-w-0 sm:gap-2">
             <button
               type="button"
               onClick={() => setSelectedOpeningId(null)}
-              className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 transition hover:border-[#E5B85C] active:scale-[0.98] touch-manipulation sm:h-auto sm:px-3 sm:py-1.5 dark:border-slate-700/60 dark:bg-[#202D42] dark:text-[#F8FAFC]"
+              className="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-700 transition hover:border-[#E5B85C] active:scale-[0.98] touch-manipulation sm:h-auto sm:px-3 sm:py-1.5 dark:border-slate-700/60 dark:bg-[#202D42] dark:text-[#F8FAFC]"
               aria-label="Back to opening library"
             >
-              <ArrowLeft className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+              <ArrowLeft className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Library</span>
             </button>
 
             <div className="min-w-0 flex-1">
-              <h1 className="truncate text-[15px] font-bold leading-tight text-slate-900 sm:text-xl dark:text-[#F8FAFC]">
+              <h1 className="truncate text-sm font-bold leading-tight text-slate-900 sm:text-xl dark:text-[#F8FAFC]">
                 {selectedOpening.name}
               </h1>
-              <p className="truncate text-[11px] text-slate-500 sm:text-xs dark:text-[#AAB7C9]">
+              <p className="truncate text-[10px] leading-tight text-slate-500 sm:text-xs dark:text-[#AAB7C9]">
                 {selectedOpening.eco} · {selectedOpening.side} ·{' '}
                 <span className="font-mono font-semibold text-[#B7821B] tabular-nums dark:text-[#E5B85C]">
                   {user.mastery[selectedOpening.id]?.masteryScore ?? 0}%
@@ -1891,7 +1917,7 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
                   aria-checked={autoOpponentMove}
                   onClick={toggleAutoOpponentMove}
                   title="Automatically play the opponent's moves"
-                  className={`inline-flex h-9 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 text-[11px] font-semibold transition active:scale-[0.98] touch-manipulation ${
+                  className={`inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 text-[11px] font-semibold transition active:scale-[0.98] touch-manipulation sm:h-9 ${
                     autoOpponentMove
                       ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
                       : 'border-slate-200 bg-white text-slate-600 dark:border-slate-700/60 dark:bg-[#202D42] dark:text-[#AAB7C9]'
@@ -1911,17 +1937,17 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setFlipped((f) => !f)}
-                  className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition hover:border-[#E5B85C] active:scale-[0.98] touch-manipulation dark:border-slate-700/60 dark:bg-[#202D42] dark:text-[#AAB7C9]"
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition hover:border-[#E5B85C] active:scale-[0.98] touch-manipulation sm:h-9 sm:w-9 dark:border-slate-700/60 dark:bg-[#202D42] dark:text-[#AAB7C9]"
                   aria-label="Flip board orientation"
                   title="Flip board"
                 >
-                  <FlipVertical className="h-4 w-4" />
+                  <FlipVertical className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                 </button>
                 {isSpeechSupported() && (
                   <button
                     type="button"
                     onClick={handleToggleVoice}
-                    className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border transition active:scale-[0.98] touch-manipulation ${
+                    className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition active:scale-[0.98] touch-manipulation sm:h-9 sm:w-9 ${
                       voiceEnabled && voiceUnlocked
                         ? 'border-[#E5B85C] bg-[#E5B85C]/20 text-amber-700 dark:text-[#E5B85C]'
                         : 'border-slate-200 bg-white text-slate-600 dark:border-slate-700/60 dark:bg-[#202D42] dark:text-[#AAB7C9]'
@@ -1930,9 +1956,9 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
                     title={voiceUnlocked ? 'Read moves aloud' : 'Unlock Voice Coach'}
                   >
                     {voiceEnabled && voiceUnlocked ? (
-                      <Volume2 className="h-4 w-4" />
+                      <Volume2 className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                     ) : (
-                      <VolumeX className="h-4 w-4" />
+                      <VolumeX className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                     )}
                   </button>
                 )}
@@ -1940,8 +1966,8 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
             )}
           </div>
 
-          {/* Row 2 (mobile): Mode Tabs + compact Variation selector inline */}
-          <div className="flex flex-wrap items-center gap-1.5 lg:gap-2">
+          {/* Row 2 (mobile): Single-row Mode Tabs + compact Variation selector inline */}
+          <div className="flex flex-nowrap items-center gap-1 overflow-x-auto no-scrollbar sm:flex-wrap sm:gap-1.5 lg:gap-2">
             <div className="inline-flex shrink-0 rounded-lg border border-slate-200 bg-white p-0.5 sm:rounded-xl sm:p-1 dark:border-slate-700/60 dark:bg-[#182235]">
               {(
                 [
@@ -1954,13 +1980,13 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
                   key={id}
                   type="button"
                   onClick={() => setLessonTab(id)}
-                  className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-semibold transition touch-manipulation sm:gap-1.5 sm:rounded-lg sm:px-3 sm:py-1.5 sm:text-xs ${
+                  className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-semibold transition touch-manipulation sm:gap-1.5 sm:rounded-lg sm:px-3 sm:py-1.5 sm:text-xs ${
                     lessonTab === id
                       ? 'bg-[#E5B85C] text-[#101827] shadow-xs'
                       : 'text-slate-600 hover:text-slate-900 dark:text-[#AAB7C9] dark:hover:text-white'
                   }`}
                 >
-                  <Icon className="h-3.5 w-3.5" />
+                  <Icon className="h-3 w-3 sm:h-3.5 sm:w-3.5" />
                   <span className="lg:hidden">{label}</span>
                   <span className="hidden lg:inline">{desktopLabel}</span>
                 </button>
@@ -1968,9 +1994,9 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
               <button
                 type="button"
                 onClick={() => setBreakdownOpeningId(selectedOpening.id)}
-                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-semibold text-slate-600 transition hover:text-[#E5B85C] touch-manipulation sm:gap-1.5 sm:rounded-lg sm:px-3 sm:py-1.5 sm:text-xs dark:text-[#AAB7C9] dark:hover:text-[#E5B85C]"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-semibold text-slate-600 transition hover:text-[#E5B85C] touch-manipulation sm:gap-1.5 sm:rounded-lg sm:px-3 sm:py-1.5 sm:text-xs dark:text-[#AAB7C9] dark:hover:text-[#E5B85C]"
               >
-                <Sparkles className="h-3.5 w-3.5" />
+                <Sparkles className="h-3 w-3 sm:h-3.5 sm:w-3.5" />
                 <span>Guide</span>
               </button>
             </div>
@@ -1980,7 +2006,7 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
                 aria-label="Select opening variation"
                 value={selectedVariation?.id || ''}
                 onChange={(e) => setSelectedVarId(e.target.value)}
-                className="h-[30px] min-w-[140px] flex-1 truncate rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-semibold text-slate-700 focus:border-[#E5B85C] focus:outline-none sm:h-[34px] sm:text-xs lg:hidden dark:border-slate-700/60 dark:bg-[#202D42] dark:text-[#F8FAFC]"
+                className="h-[26px] min-w-[96px] flex-1 truncate rounded-lg border border-slate-200 bg-white px-1.5 text-[11px] font-semibold text-slate-700 focus:border-[#E5B85C] focus:outline-none sm:h-[34px] sm:px-2 sm:text-xs lg:hidden dark:border-slate-700/60 dark:bg-[#202D42] dark:text-[#F8FAFC]"
               >
                 {selectedOpening.variations.map((v) => {
                   const done = user.mastery[selectedOpening.id]?.variationsCompleted.includes(v.id);
@@ -2244,7 +2270,7 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
                   </div>
 
                   {/* 2. Centered Responsive Chessboard directly beneath the Move & Hint Panel */}
-                  <div className="opening-stage-width mx-auto">
+                  <div className="opening-board-width mx-auto">
                     <ChessBoard
                       fen={currentFen}
                       orientation={flipped ? 'b' : 'w'}
@@ -2252,6 +2278,7 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
                       onMove={handleBoardMove}
                       preferences={user.preferences}
                       lastMove={currentLastMove}
+                      lastMovedPieces={currentLastMovedPieces}
                       highlightSquares={highlightSquares}
                       recommendedArrows={arrowsToShow}
                       showThemeShortcut={false}
@@ -2267,7 +2294,7 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
                         onClick={handleReturnToStart}
                         disabled={stepIdx === 0}
                         aria-label="Return to starting position"
-                        className="inline-flex min-h-[44px] items-center justify-center gap-1 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:border-[#E5B85C] active:scale-[0.98] disabled:opacity-35 touch-manipulation dark:border-slate-700/70 dark:bg-[#202D42] dark:text-[#F8FAFC]"
+                        className="inline-flex min-h-[40px] items-center justify-center gap-1 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:border-[#E5B85C] active:scale-[0.98] disabled:opacity-35 touch-manipulation sm:min-h-[44px] dark:border-slate-700/70 dark:bg-[#202D42] dark:text-[#F8FAFC]"
                       >
                         <SkipBack className="h-3.5 w-3.5 shrink-0" />
                         <span>Start</span>
@@ -2278,7 +2305,7 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
                         onClick={handleStepBack}
                         disabled={stepIdx === 0}
                         aria-label="Previous move"
-                        className="inline-flex min-h-[44px] items-center justify-center gap-1 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:border-[#E5B85C] active:scale-[0.98] disabled:opacity-35 touch-manipulation dark:border-slate-700/70 dark:bg-[#202D42] dark:text-[#F8FAFC]"
+                        className="inline-flex min-h-[40px] items-center justify-center gap-1 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:border-[#E5B85C] active:scale-[0.98] disabled:opacity-35 touch-manipulation sm:min-h-[44px] dark:border-slate-700/70 dark:bg-[#202D42] dark:text-[#F8FAFC]"
                       >
                         <ChevronLeft className="h-4 w-4 shrink-0" />
                         <span>Back</span>
@@ -2289,7 +2316,7 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
                         onClick={handleStepNext}
                         disabled={lessonTab === 'memory' || isLineComplete}
                         aria-label="Play recommended next move"
-                        className="inline-flex min-h-[44px] items-center justify-center gap-1 whitespace-nowrap rounded-xl bg-[#E5B85C] px-2 text-xs font-bold text-[#101827] shadow-xs transition hover:bg-[#f0c975] active:scale-[0.98] disabled:bg-slate-200 disabled:text-slate-500 disabled:opacity-60 touch-manipulation dark:disabled:bg-[#202D42] dark:disabled:text-[#AAB7C9]"
+                        className="inline-flex min-h-[40px] items-center justify-center gap-1 whitespace-nowrap rounded-xl bg-[#E5B85C] px-2 text-xs font-bold text-[#101827] shadow-xs transition hover:bg-[#f0c975] active:scale-[0.98] disabled:bg-slate-200 disabled:text-slate-500 disabled:opacity-60 touch-manipulation sm:min-h-[44px] dark:disabled:bg-[#202D42] dark:disabled:text-[#AAB7C9]"
                       >
                         <span>Next</span>
                         <ChevronRight className="h-4 w-4 shrink-0" />
@@ -2301,7 +2328,7 @@ export const OpeningsView: React.FC<OpeningsViewProps> = ({
                         disabled={!nextExpectedMove}
                         aria-label="Show hint for recommended move"
                         aria-pressed={showHint}
-                        className={`inline-flex min-h-[44px] items-center justify-center gap-1 whitespace-nowrap rounded-xl border px-2 text-xs font-semibold shadow-xs transition active:scale-[0.98] disabled:opacity-35 touch-manipulation ${
+                        className={`inline-flex min-h-[40px] items-center justify-center gap-1 whitespace-nowrap rounded-xl border px-2 text-xs font-semibold shadow-xs transition active:scale-[0.98] disabled:opacity-35 touch-manipulation sm:min-h-[44px] ${
                           showHint
                             ? 'border-sky-400 bg-sky-500/15 text-sky-700 dark:border-sky-400/70 dark:text-sky-300'
                             : 'border-slate-200 bg-white text-slate-700 hover:border-[#E5B85C] dark:border-slate-700/70 dark:bg-[#202D42] dark:text-[#F8FAFC]'

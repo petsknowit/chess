@@ -4,6 +4,12 @@ import { Palette } from 'lucide-react';
 import { ChessPieceIcon } from '../../chess/pieces.tsx';
 import { analyzeBoardOverlays, CENTER_SQUARES } from '../../chess/ranks.ts';
 import { computeThreatArrows } from '../../chess/trainingHelpers.ts';
+import {
+  applyMoveToLastMovedPieces,
+  EMPTY_LAST_MOVED_PIECES,
+  syncLastMovedWithPosition,
+  type LastMovedPieces,
+} from '../../chess/lastMovedPieces.ts';
 import { useAppearance } from '../../context/AppearanceContext.tsx';
 import type { BoardArrow, BoardPreferences, ColorSide } from '../../chess/types.ts';
 
@@ -15,6 +21,7 @@ interface ChessBoardProps {
   onSquareSelect?: (square: string) => void;
   preferences: BoardPreferences;
   lastMove?: { from: string; to: string } | null;
+  lastMovedPieces?: { w?: string | null; b?: string | null } | null;
   highlightSquares?: string[];
   recommendedArrows?: BoardArrow[];
   selectedHintSquare?: string | null;
@@ -61,6 +68,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
   onSquareSelect,
   preferences,
   lastMove,
+  lastMovedPieces,
   highlightSquares = [],
   recommendedArrows = [],
   selectedHintSquare,
@@ -92,9 +100,11 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
   const [userMarks, setUserMarks] = useState<Record<string, string>>({});
   const [captureBurstSq, setCaptureBurstSq] = useState<string | null>(null);
   const [slideAnim, setSlideAnim] = useState<{ to: string; dx: number; dy: number; key: number } | null>(null);
+  const [trackedLastMoved, setTrackedLastMoved] = useState<LastMovedPieces>(EMPTY_LAST_MOVED_PIECES);
   const rightDragFromRef = useRef<Square | null>(null);
   const prevPieceCountRef = useRef<number | null>(null);
   const animSeqRef = useRef(0);
+  const lastTrackedSignatureRef = useRef<string>('');
 
   const chess = useMemo(() => {
     try {
@@ -103,6 +113,32 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
       return new Chess();
     }
   }, [fen]);
+
+  // Fallback tracking for single-board puzzles/trainers that only pass `lastMove` + `fen`
+  useEffect(() => {
+    if (lastMovedPieces !== undefined) return;
+    const sig = `${fen}|${lastMove?.from || ''}|${lastMove?.to || ''}`;
+    if (lastTrackedSignatureRef.current === sig) return;
+    lastTrackedSignatureRef.current = sig;
+
+    if (!lastMove?.from || !lastMove?.to) {
+      setTrackedLastMoved(EMPTY_LAST_MOVED_PIECES);
+      return;
+    }
+
+    const pieceAtTo = chess.get(lastMove.to as Square);
+    setTrackedLastMoved((prev) => {
+      if (!pieceAtTo) {
+        return syncLastMovedWithPosition(chess, prev);
+      }
+      const next = applyMoveToLastMovedPieces(prev, {
+        color: pieceAtTo.color,
+        from: lastMove.from,
+        to: lastMove.to,
+      });
+      return syncLastMovedWithPosition(chess, next);
+    });
+  }, [fen, lastMove?.from, lastMove?.to, lastMovedPieces, chess]);
 
   useEffect(() => {
     setUserArrows([]);
@@ -256,6 +292,15 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     }
     return out;
   }, [preferences.showRecommendedArrows, recommendedArrows, threatArrows, userArrows]);
+  const showLastMovedPieces = preferences.showLastMovedPieces !== false;
+  const resolvedLastMovedPieces = useMemo(() => {
+    if (!showLastMovedPieces) return EMPTY_LAST_MOVED_PIECES;
+    if (lastMovedPieces !== undefined) {
+      return syncLastMovedWithPosition(chess, lastMovedPieces);
+    }
+    return syncLastMovedWithPosition(chess, trackedLastMoved);
+  }, [showLastMovedPieces, lastMovedPieces, trackedLastMoved, chess]);
+
   const showArrows = combinedArrows.length > 0;
   const slideDurationMs = Math.max(110, Math.min(280, preferences.animationSpeedMs || 180));
 
@@ -281,7 +326,11 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
               const isLight = (FILES.indexOf(file) + RANKS.indexOf(rank)) % 2 === 0;
               const piece = chess.get(sq);
               const isSelected = selectedSquare === sq;
-              const isLast = lastMove && (lastMove.from === sq || lastMove.to === sq);
+              const isWhiteLastPiece = showLastMovedPieces && resolvedLastMovedPieces.w === sq;
+              const isBlackLastPiece = showLastMovedPieces && resolvedLastMovedPieces.b === sq;
+              const isLast =
+                lastMove &&
+                (lastMove.from === sq || (lastMove.to === sq && !isWhiteLastPiece && !isBlackLastPiece));
               const isLegal = preferences.showLegalMoves && legalTargets.has(sq);
               const isHighlight = highlightSquares.includes(sq);
               const isHint = selectedHintSquare === sq;
@@ -345,14 +394,50 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                     />
                   )}
 
-                  {/* Last move highlight */}
+                  {/* Last move origin/standard tint */}
                   {isLast && (
                     <div
                       className={`pointer-events-none absolute inset-0 ${isCartoon ? 'rounded-[6px] sm:rounded-[8px]' : ''}`}
                       style={{
                         backgroundColor: isCartoon
-                          ? theme.lastMoveBg || 'rgba(250, 204, 21, 0.42)'
-                          : 'rgba(229, 184, 92, 0.35)',
+                          ? theme.lastMoveBg || 'rgba(250, 204, 21, 0.38)'
+                          : 'rgba(229, 184, 92, 0.30)',
+                      }}
+                    />
+                  )}
+
+                  {/* White's last-moved piece highlight (Royal Azure border + translucent square glow) */}
+                  {isWhiteLastPiece && (
+                    <div
+                      data-last-moved="w"
+                      className={`pointer-events-none absolute inset-0 transition-opacity duration-150 ${
+                        isCartoon ? 'rounded-[6px] sm:rounded-[8px]' : ''
+                      }`}
+                      style={{
+                        backgroundColor: isCartoon
+                          ? 'rgba(14, 165, 233, 0.22)'
+                          : 'rgba(56, 189, 248, 0.18)',
+                        boxShadow: isCartoon
+                          ? 'inset 0 0 0 1.5px rgba(255,255,255,0.88), inset 0 0 0 3.5px #0EA5E9, inset 0 0 12px rgba(14, 165, 233, 0.34)'
+                          : 'inset 0 0 0 1px rgba(255,255,255,0.72), inset 0 0 0 3px #38BDF8, inset 0 0 12px rgba(37, 99, 235, 0.32)',
+                      }}
+                    />
+                  )}
+
+                  {/* Black's last-moved piece highlight (Warm Coral-Amber border + translucent square glow) */}
+                  {isBlackLastPiece && (
+                    <div
+                      data-last-moved="b"
+                      className={`pointer-events-none absolute inset-0 transition-opacity duration-150 ${
+                        isCartoon ? 'rounded-[6px] sm:rounded-[8px]' : ''
+                      }`}
+                      style={{
+                        backgroundColor: isCartoon
+                          ? 'rgba(249, 115, 22, 0.22)'
+                          : 'rgba(249, 115, 22, 0.18)',
+                        boxShadow: isCartoon
+                          ? 'inset 0 0 0 1.5px rgba(255,247,237,0.88), inset 0 0 0 3.5px #EA580C, inset 0 0 12px rgba(249, 115, 22, 0.34)'
+                          : 'inset 0 0 0 1px rgba(15,23,42,0.72), inset 0 0 0 3px #F97316, inset 0 0 12px rgba(234, 88, 12, 0.34)',
                       }}
                     />
                   )}

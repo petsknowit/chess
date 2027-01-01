@@ -51,11 +51,18 @@ export function initPhase2Db(): void {
       messages_json TEXT NOT NULL DEFAULT '[]',
       daily_date TEXT NOT NULL,
       question_count INTEGER NOT NULL DEFAULT 0,
+      game_session_id TEXT,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     )
   `);
+  try {
+    runSql('ALTER TABLE coach_conversations ADD COLUMN game_session_id TEXT');
+  } catch {
+    // column already exists
+  }
   runSql('CREATE INDEX IF NOT EXISTS idx_coach_conv_user ON coach_conversations(user_id, daily_date, updated_at)');
+  runSql('CREATE INDEX IF NOT EXISTS idx_coach_conv_game ON coach_conversations(user_id, game_session_id)');
 
   runSql(`
     CREATE TABLE IF NOT EXISTS analyzed_games (

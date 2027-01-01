@@ -292,8 +292,23 @@ export const AppearanceSelector: React.FC<AppearanceSelectorProps> = ({
         </div>
       )}
 
-      {/* ANIMATION & ACCESSIBILITY CONTROLS */}
+      {/* DISPLAY & ACCESSIBILITY CONTROLS */}
       <div className="grid gap-2.5 sm:grid-cols-2">
+        <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs font-medium text-slate-800 sm:col-span-2 dark:border-slate-700/60 dark:bg-[#182235] dark:text-[#F8FAFC]">
+          <span className="flex items-center gap-2">
+            <span className="inline-flex items-center gap-1" aria-hidden="true">
+              <span className="h-2.5 w-2.5 rounded-full bg-[#38BDF8] ring-1 ring-white/80" />
+              <span className="h-2.5 w-2.5 rounded-full bg-[#F97316] ring-1 ring-slate-900/50" />
+            </span>
+            Highlight Last-Moved Piece (Both Players)
+          </span>
+          <input
+            type="checkbox"
+            checked={preferences.showLastMovedPieces !== false}
+            onChange={(e) => onUpdatePreferences({ showLastMovedPieces: e.target.checked })}
+            className="h-4 w-4 accent-[#E5B85C]"
+          />
+        </label>
         <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs font-medium text-slate-800 dark:border-slate-700/60 dark:bg-[#182235] dark:text-[#F8FAFC]">
           <span className="flex items-center gap-2">
             <Zap className="h-3.5 w-3.5 text-amber-500" />

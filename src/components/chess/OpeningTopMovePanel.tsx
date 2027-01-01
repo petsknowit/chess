@@ -164,7 +164,7 @@ export const OpeningTopMovePanel: React.FC<OpeningTopMovePanelProps> = ({
     >
       {/* Top Integrated Progress Bar */}
       <div
-        className={`h-1 w-full ${
+        className={`h-[3px] w-full sm:h-1 ${
           isCartoon ? 'bg-violet-100 dark:bg-[#12102A]' : 'bg-slate-100 dark:bg-slate-800'
         }`}
       >
@@ -181,17 +181,17 @@ export const OpeningTopMovePanel: React.FC<OpeningTopMovePanelProps> = ({
       </div>
 
       {/* Section 1: Turn, Move #, Next Move & Progress */}
-      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-slate-100 px-3 py-2 sm:px-4 dark:border-slate-700/50">
-        <div className="flex min-w-0 items-center gap-1.5 text-xs text-slate-600 dark:text-[#AAB7C9]">
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-slate-100 px-2.5 py-1 sm:gap-x-3 sm:gap-y-1.5 sm:px-4 sm:py-2 dark:border-slate-700/50">
+        <div className="flex min-w-0 items-center gap-1.5 text-[11px] text-slate-600 sm:text-xs dark:text-[#AAB7C9]">
           <span className="font-mono font-bold text-slate-900 tabular-nums dark:text-[#F8FAFC]">
             Move {currentMoveNumber}
           </span>
           <span aria-hidden="true" className="opacity-45">
             ·
           </span>
-          <span className="inline-flex min-w-0 items-center gap-1.5 font-medium">
+          <span className="inline-flex min-w-0 items-center gap-1 font-medium sm:gap-1.5">
             <span
-              className={`h-2.5 w-2.5 shrink-0 rounded-sm border ${
+              className={`h-2 w-2 shrink-0 rounded-sm border sm:h-2.5 sm:w-2.5 ${
                 currentTurnColor === 'w'
                   ? 'border-slate-400 bg-white shadow-2xs'
                   : 'border-slate-500 bg-slate-900'
@@ -220,13 +220,13 @@ export const OpeningTopMovePanel: React.FC<OpeningTopMovePanelProps> = ({
           )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-2 text-xs">
+        <div className="flex shrink-0 items-center gap-1.5 text-[11px] sm:gap-2 sm:text-xs">
           {lessonTab === 'learn' && nextExpectedMove ? (
             <button
               type="button"
               onClick={onStepNext}
               title={`Play next recommended move ${nextExpectedMove.san}`}
-              className={`inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2 py-0.5 font-mono text-[11px] font-bold tabular-nums transition active:scale-[0.97] ${
+              className={`inline-flex items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums transition active:scale-[0.97] sm:rounded-lg sm:px-2 sm:text-[11px] ${
                 isCartoon
                   ? 'bg-pink-500/15 text-pink-700 hover:bg-pink-500/25 dark:bg-pink-500/25 dark:text-pink-200'
                   : 'bg-[#E5B85C]/20 text-[#8A5D0A] hover:bg-[#E5B85C]/30 dark:text-[#F5D27D]'
@@ -235,11 +235,11 @@ export const OpeningTopMovePanel: React.FC<OpeningTopMovePanelProps> = ({
               <span>Next: {nextExpectedMove.san}</span>
             </button>
           ) : lessonTab === 'memory' && !isLineComplete ? (
-            <span className="font-mono text-[11px] font-semibold text-slate-600 tabular-nums dark:text-[#AAB7C9]">
+            <span className="font-mono text-[10px] font-semibold text-slate-600 tabular-nums sm:text-[11px] dark:text-[#AAB7C9]">
               {correctMoves}✓ {wrongMoves > 0 ? `· ${wrongMoves}✗` : ''}
             </span>
           ) : null}
-          <span className="font-mono text-[11px] font-semibold text-slate-500 tabular-nums dark:text-[#AAB7C9]">
+          <span className="font-mono text-[10px] font-semibold text-slate-500 tabular-nums sm:text-[11px] dark:text-[#AAB7C9]">
             {stepIdx}/{totalSteps}
           </span>
         </div>
@@ -248,7 +248,7 @@ export const OpeningTopMovePanel: React.FC<OpeningTopMovePanelProps> = ({
       {/* Section 2: Horizontally Scrollable Standard Algebraic Move Sequence */}
       <div
         ref={moveStripRef}
-        className={`flex w-0 min-w-full items-center gap-1.5 overflow-x-auto border-b px-3 py-2 no-scrollbar sm:px-4 ${
+        className={`flex w-0 min-w-full items-center gap-1 overflow-x-auto border-b px-2.5 py-1 no-scrollbar sm:gap-1.5 sm:px-4 sm:py-2 ${
           isCartoon
             ? 'border-violet-100 bg-violet-50/40 dark:border-violet-500/25 dark:bg-[#14122E]'
             : 'border-slate-100 bg-slate-50/70 dark:border-slate-700/50 dark:bg-[#121A2A]'
@@ -260,7 +260,7 @@ export const OpeningTopMovePanel: React.FC<OpeningTopMovePanelProps> = ({
           onClick={onReturnToStart}
           title="Return to starting position"
           aria-label="Return to starting position"
-          className={`inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 font-mono text-[11px] font-semibold transition touch-manipulation ${
+          className={`inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 font-mono text-[10px] font-semibold transition touch-manipulation sm:h-8 sm:rounded-lg sm:px-2 sm:text-[11px] ${
             stepIdx === 0
               ? isCartoon
                 ? 'bg-violet-600 text-white shadow-xs'
@@ -268,13 +268,13 @@ export const OpeningTopMovePanel: React.FC<OpeningTopMovePanelProps> = ({
               : 'text-slate-600 hover:bg-slate-200/70 dark:text-[#AAB7C9] dark:hover:bg-slate-800'
           }`}
         >
-          <SkipBack className="h-3 w-3" />
+          <SkipBack className="h-2.5 w-2.5 sm:h-3 sm:w-3" />
           <span>Start</span>
         </button>
 
         {movePairs.map((pair) => (
           <div key={pair.moveNumber} className="flex shrink-0 items-center gap-1">
-            <span className="pl-1 font-mono text-[11px] font-medium text-slate-400 tabular-nums dark:text-slate-500">
+            <span className="pl-0.5 font-mono text-[10px] font-medium text-slate-400 tabular-nums sm:pl-1 sm:text-[11px] dark:text-slate-500">
               {pair.moveNumber}.
             </span>
             {[pair.white, pair.black].map((entry) => {
@@ -311,7 +311,7 @@ export const OpeningTopMovePanel: React.FC<OpeningTopMovePanelProps> = ({
                   disabled={!clickable}
                   onClick={() => clickable && onSelectStep(moveStep)}
                   aria-current={isCurrent ? 'step' : undefined}
-                  className={`inline-flex h-8 shrink-0 items-center whitespace-nowrap rounded-lg px-2 font-mono text-xs tabular-nums transition touch-manipulation disabled:cursor-default ${chipClass}`}
+                  className={`inline-flex h-6 shrink-0 items-center whitespace-nowrap rounded-md px-1.5 font-mono text-[11px] tabular-nums transition touch-manipulation disabled:cursor-default sm:h-8 sm:rounded-lg sm:px-2 sm:text-xs ${chipClass}`}
                 >
                   {isMasked ? '•••' : entry.move.san}
                 </button>
@@ -322,10 +322,10 @@ export const OpeningTopMovePanel: React.FC<OpeningTopMovePanelProps> = ({
       </div>
 
       {/* Section 3: Concise Active Move Explanation, Feedback & Progressive Hint */}
-      <div className="px-3 py-2.5 sm:px-4 sm:py-3">
-        {/* White & Black move context line for current pair */}
+      <div className="px-2.5 py-1.5 sm:px-4 sm:py-3">
+        {/* White & Black move context line for current pair (hidden on compact mobile since shown above) */}
         {stepIdx > 0 && (
-          <div className="mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500 dark:text-[#AAB7C9]">
+          <div className="mb-1.5 hidden flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500 sm:flex dark:text-[#AAB7C9]">
             <span className="font-semibold text-slate-700 dark:text-slate-200">
               Move {activePair.moveNumber}:
             </span>
@@ -431,10 +431,10 @@ export const OpeningTopMovePanel: React.FC<OpeningTopMovePanelProps> = ({
 
         {/* Active Lesson Message / Completion / Short Move Summary */}
         {isLineComplete ? (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 text-xs">
-            <div className="flex min-w-0 items-center gap-2 font-semibold text-emerald-700 dark:text-emerald-300">
-              <CheckCircle2 className="h-4 w-4 shrink-0" />
-              <span className="truncate">
+          <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1.5 text-xs sm:gap-2 sm:px-3 sm:py-2">
+            <div className="flex min-w-0 items-center gap-1.5 font-semibold text-emerald-700 sm:gap-2 dark:text-emerald-300">
+              <CheckCircle2 className="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" />
+              <span className="truncate text-[11px] sm:text-xs">
                 {lessonTab === 'memory'
                   ? `Recall complete (${accuracyPct}% accuracy)`
                   : `${variation?.name} complete!`}
@@ -444,7 +444,7 @@ export const OpeningTopMovePanel: React.FC<OpeningTopMovePanelProps> = ({
               <button
                 type="button"
                 onClick={onPlayOn}
-                className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-3 py-1 text-[11px] font-bold transition ${
+                className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-0.5 text-[11px] font-bold transition sm:px-3 sm:py-1 ${
                   isCartoon
                     ? 'bg-gradient-to-r from-amber-400 to-pink-500 text-white'
                     : 'bg-[#E5B85C] text-[#101827] hover:bg-[#f0c975]'
@@ -455,19 +455,19 @@ export const OpeningTopMovePanel: React.FC<OpeningTopMovePanelProps> = ({
             )}
           </div>
         ) : lessonTab === 'memory' ? (
-          <div className="text-xs leading-snug text-slate-700 dark:text-slate-200">
+          <div className="text-[11px] leading-snug text-slate-700 sm:text-xs dark:text-slate-200">
             {feedback?.kind === 'success' || feedback?.kind === 'info' ? (
-              <p className="line-clamp-2 font-medium">{feedback.text}</p>
+              <p className="line-clamp-1 font-medium sm:line-clamp-2">{feedback.text}</p>
             ) : (
-              <p className="line-clamp-2 text-slate-600 dark:text-[#AAB7C9]">
+              <p className="line-clamp-1 text-slate-600 sm:line-clamp-2 dark:text-[#AAB7C9]">
                 Play the next move of <strong className="text-slate-900 dark:text-white">{variation?.name}</strong> from memory.
               </p>
             )}
           </div>
         ) : activeAnnotation ? (
-          <p className="line-clamp-2 text-xs leading-relaxed text-slate-700 sm:text-[13px] dark:text-slate-200">
+          <p className="line-clamp-1 text-[11px] leading-snug text-slate-700 sm:line-clamp-2 sm:text-[13px] sm:leading-relaxed dark:text-slate-200">
             <strong
-              className={`mr-1.5 font-mono font-bold ${
+              className={`mr-1 font-mono font-bold sm:mr-1.5 ${
                 isCartoon ? 'text-violet-700 dark:text-pink-300' : 'text-[#8A5D0A] dark:text-[#E5B85C]'
               }`}
             >
@@ -476,26 +476,26 @@ export const OpeningTopMovePanel: React.FC<OpeningTopMovePanelProps> = ({
             <span>{activeAnnotation.whyThisMove}</span>
           </p>
         ) : (
-          <p className="line-clamp-2 text-xs leading-relaxed text-slate-700 sm:text-[13px] dark:text-slate-200">
+          <p className="line-clamp-1 text-[11px] leading-snug text-slate-700 sm:line-clamp-2 sm:text-[13px] sm:leading-relaxed dark:text-slate-200">
             <strong className="text-slate-900 dark:text-[#F8FAFC]">Goal: </strong>
             <span>{variation?.objective || variation?.description}</span>
             {nextExpectedMove && (
               <span className="ml-1 text-slate-500 dark:text-[#AAB7C9]">
-                — Start with <strong className="font-mono text-slate-800 dark:text-[#E5B85C]">1. {nextExpectedMove.san}</strong>
+                — Play <strong className="font-mono text-slate-800 dark:text-[#E5B85C]">1. {nextExpectedMove.san}</strong>
               </span>
             )}
           </p>
         )}
 
         {/* Quick Inline Utility Row: Hint, Show/Hide Explanation, Return to Start & Restart */}
-        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2 dark:border-slate-700/50">
-          <div className="flex items-center gap-1.5">
+        <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1.5 border-t border-slate-100 pt-1.5 sm:mt-2.5 sm:gap-2 sm:pt-2 dark:border-slate-700/50">
+          <div className="flex items-center gap-1 sm:gap-1.5">
             <button
               type="button"
               onClick={onRequestHint}
               disabled={!nextExpectedMove}
               aria-pressed={hintLevel > 0}
-              className={`inline-flex min-h-[38px] items-center gap-1.5 whitespace-nowrap rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition active:scale-[0.98] disabled:opacity-35 touch-manipulation sm:px-3 ${
+              className={`inline-flex min-h-[30px] items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-0.5 text-[11px] font-semibold transition active:scale-[0.98] disabled:opacity-35 touch-manipulation sm:min-h-[38px] sm:gap-1.5 sm:rounded-xl sm:px-3 sm:py-1.5 sm:text-xs ${
                 hintLevel > 0
                   ? 'border-sky-400 bg-sky-500/15 text-sky-700 dark:border-sky-400/70 dark:text-sky-300'
                   : isCartoon
@@ -503,8 +503,8 @@ export const OpeningTopMovePanel: React.FC<OpeningTopMovePanelProps> = ({
                     : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-[#E5B85C] dark:border-slate-700 dark:bg-[#202D42] dark:text-[#F8FAFC]'
               }`}
             >
-              <Lightbulb className={`h-3.5 w-3.5 ${hintLevel > 0 ? 'text-sky-500' : 'text-[#E5B85C]'}`} />
-              <span>{hintLevel === 0 ? 'Show Hint' : hintLevel === 1 ? 'Another Hint' : 'Hint On'}</span>
+              <Lightbulb className={`h-3 w-3 sm:h-3.5 sm:w-3.5 ${hintLevel > 0 ? 'text-sky-500' : 'text-[#E5B85C]'}`} />
+              <span>{hintLevel === 0 ? 'Hint' : hintLevel === 1 ? 'Clue +' : 'Hint On'}</span>
             </button>
 
             {lessonTab === 'learn' && explanationMove && (
@@ -512,7 +512,7 @@ export const OpeningTopMovePanel: React.FC<OpeningTopMovePanelProps> = ({
                 type="button"
                 onClick={onToggleExplanation}
                 aria-expanded={showExplanation}
-                className={`inline-flex min-h-[38px] items-center gap-1.5 whitespace-nowrap rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition active:scale-[0.98] touch-manipulation sm:px-3 ${
+                className={`inline-flex min-h-[30px] items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-0.5 text-[11px] font-semibold transition active:scale-[0.98] touch-manipulation sm:min-h-[38px] sm:gap-1.5 sm:rounded-xl sm:px-3 sm:py-1.5 sm:text-xs ${
                   showExplanation
                     ? isCartoon
                       ? 'border-pink-400 bg-pink-500/15 text-pink-800 dark:text-pink-200'
@@ -522,9 +522,9 @@ export const OpeningTopMovePanel: React.FC<OpeningTopMovePanelProps> = ({
                       : 'border-slate-200 bg-white text-slate-700 hover:border-[#E5B85C] dark:border-slate-700 dark:bg-[#202D42] dark:text-[#F8FAFC]'
                 }`}
               >
-                <BookOpen className="h-3.5 w-3.5" />
+                <BookOpen className="h-3 w-3 sm:h-3.5 sm:w-3.5" />
                 <span>{showExplanation ? 'Hide Details' : 'Explain'}</span>
-                {showExplanation ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                {showExplanation ? <ChevronUp className="h-3 w-3 sm:h-3.5 sm:w-3.5" /> : <ChevronDown className="h-3 w-3 sm:h-3.5 sm:w-3.5" />}
               </button>
             )}
           </div>
@@ -536,20 +536,20 @@ export const OpeningTopMovePanel: React.FC<OpeningTopMovePanelProps> = ({
               disabled={stepIdx === 0}
               title="Return to starting position"
               aria-label="Return to starting position"
-              className="inline-flex min-h-[38px] items-center gap-1 whitespace-nowrap rounded-xl px-2 py-1.5 text-xs font-semibold text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 disabled:opacity-35 touch-manipulation dark:text-[#AAB7C9] dark:hover:bg-slate-800 dark:hover:text-white"
+              className="hidden min-h-[38px] items-center gap-1 whitespace-nowrap rounded-xl px-2 py-1.5 text-xs font-semibold text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 disabled:opacity-35 touch-manipulation sm:inline-flex dark:text-[#AAB7C9] dark:hover:bg-slate-800 dark:hover:text-white"
             >
               <SkipBack className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Start</span>
+              <span>Start</span>
             </button>
             <button
               type="button"
               onClick={onRestart}
               title="Restart opening lesson"
               aria-label="Restart opening lesson"
-              className="inline-flex min-h-[38px] items-center gap-1 whitespace-nowrap rounded-xl px-2 py-1.5 text-xs font-semibold text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 touch-manipulation dark:text-[#AAB7C9] dark:hover:bg-slate-800 dark:hover:text-white"
+              className="inline-flex min-h-[30px] items-center gap-1 whitespace-nowrap rounded-lg px-2 py-0.5 text-[11px] font-semibold text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 touch-manipulation sm:min-h-[38px] sm:rounded-xl sm:py-1.5 sm:text-xs dark:text-[#AAB7C9] dark:hover:bg-slate-800 dark:hover:text-white"
             >
-              <RotateCcw className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Restart</span>
+              <RotateCcw className="h-3 w-3 sm:h-3.5 sm:w-3.5" />
+              <span>Restart</span>
             </button>
           </div>
         </div>

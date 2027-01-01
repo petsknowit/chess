@@ -36,6 +36,12 @@ import { PlayingStyleAssessment } from './PlayingStyleAssessment.tsx';
 import { academyApi } from '../../lib/api.ts';
 import { buildOpeningPgn, buildStudySheetText, downloadTextFile } from '../../lib/repertoireExport.ts';
 import { computeStyleMatch, getOpeningBreakdown } from '../../chess/openingBreakdowns.ts';
+import {
+  applyMoveToLastMovedPieces,
+  EMPTY_LAST_MOVED_PIECES,
+  syncLastMovedWithPosition,
+  type LastMovedPieces,
+} from '../../chess/lastMovedPieces.ts';
 import type {
   AcademyUser,
   BoardArrow,
@@ -93,25 +99,38 @@ function formatMoveList(moves: string[]): string {
 function buildDemoPositions(moves: string[]): {
   fens: string[];
   lastMoves: ({ from: string; to: string } | null)[];
+  lastMovedPieces: LastMovedPieces[];
   sanPlayed: (string | null)[];
 } {
   const chess = new Chess();
   const fens: string[] = [chess.fen()];
   const lastMoves: ({ from: string; to: string } | null)[] = [null];
+  const lastMovedPieces: LastMovedPieces[] = [EMPTY_LAST_MOVED_PIECES];
   const sanPlayed: (string | null)[] = [null];
+  let tracked: LastMovedPieces = EMPTY_LAST_MOVED_PIECES;
 
   for (const san of moves) {
     try {
       const m = chess.move(san);
       if (!m) break;
+      tracked = syncLastMovedWithPosition(
+        chess,
+        applyMoveToLastMovedPieces(tracked, {
+          color: m.color,
+          from: m.from,
+          to: m.to,
+          flags: m.flags,
+        })
+      );
       fens.push(chess.fen());
       lastMoves.push({ from: m.from, to: m.to });
+      lastMovedPieces.push(tracked);
       sanPlayed.push(m.san);
     } catch {
       break;
     }
   }
-  return { fens, lastMoves, sanPlayed };
+  return { fens, lastMoves, lastMovedPieces, sanPlayed };
 }
 
 function DifficultyMeter({ rating }: { rating: number }) {
@@ -211,6 +230,7 @@ export const OpeningBreakdownView: React.FC<OpeningBreakdownViewProps> = ({
   const safePly = Math.min(ply, Math.max(0, demoData.fens.length - 1));
   const currentFen = demoData.fens[safePly];
   const currentLastMove = demoData.lastMoves[safePly];
+  const currentLastMovedPieces = demoData.lastMovedPieces[safePly];
   const activeAnnotation =
     demoSource.kind === 'mainline' && safePly > 0 ? mainlineAnnotations[safePly - 1] ?? null : null;
 
@@ -515,6 +535,7 @@ export const OpeningBreakdownView: React.FC<OpeningBreakdownViewProps> = ({
                   interactive={false}
                   preferences={preferences}
                   lastMove={currentLastMove}
+                  lastMovedPieces={currentLastMovedPieces}
                   recommendedArrows={recommendedArrows}
                   highlightSquares={activeAnnotation?.highlightSquares || []}
                 />

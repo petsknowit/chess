@@ -31,6 +31,14 @@ import { ChessBoard } from './ChessBoard.tsx';
 import { EvalBar } from './EvalBar.tsx';
 import { useAppearance } from '../../context/AppearanceContext.tsx';
 import {
+  applyMoveToLastMovedPieces,
+  computeLastMovedPiecesFromMoves,
+  computeLastMovedPiecesFromSteps,
+  EMPTY_LAST_MOVED_PIECES,
+  syncLastMovedWithPosition,
+  type LastMovedPieces,
+} from '../../chess/lastMovedPieces.ts';
+import {
   formatEvalCp,
   runFullSovereignAnalysis,
   type EngineQueryFn,
@@ -205,13 +213,27 @@ export const SovereignAnalysisPanel: React.FC<SovereignAnalysisPanelProps> = ({
 
   // Reconstruct fallback position timeline even while loading
   const fallbackFens = useMemo(() => {
-    const out: Array<{ fen: string; lastMove: { from: string; to: string } | null }> = [];
+    const out: Array<{
+      fen: string;
+      lastMove: { from: string; to: string } | null;
+      lastMovedPieces: LastMovedPieces;
+    }> = [];
     const c = new Chess(fenStart);
-    out.push({ fen: c.fen(), lastMove: null });
+    let tracked: LastMovedPieces = EMPTY_LAST_MOVED_PIECES;
+    out.push({ fen: c.fen(), lastMove: null, lastMovedPieces: tracked });
     for (const san of moves) {
       const m = c.move(san);
       if (!m) break;
-      out.push({ fen: c.fen(), lastMove: { from: m.from, to: m.to } });
+      tracked = syncLastMovedWithPosition(
+        c,
+        applyMoveToLastMovedPieces(tracked, {
+          color: m.color,
+          from: m.from,
+          to: m.to,
+          flags: m.flags,
+        })
+      );
+      out.push({ fen: c.fen(), lastMove: { from: m.from, to: m.to }, lastMovedPieces: tracked });
     }
     return out;
   }, [fenStart, moves]);
@@ -232,6 +254,28 @@ export const SovereignAnalysisPanel: React.FC<SovereignAnalysisPanelProps> = ({
     const fb = fallbackFens[reviewPly + 1];
     return fb?.lastMove || null;
   }, [previewMove, selectedMove, fallbackFens, reviewPly]);
+
+  const boardLastMovedPieces = useMemo((): LastMovedPieces => {
+    if (previewMove) {
+      const base = computeLastMovedPiecesFromMoves(moves, fenStart);
+      try {
+        const moverColor = new Chess(liveFen).turn();
+        const updated = applyMoveToLastMovedPieces(base, {
+          color: moverColor,
+          from: previewMove.from,
+          to: previewMove.to,
+        });
+        return syncLastMovedWithPosition(new Chess(previewMove.previewFen), updated);
+      } catch {
+        return base;
+      }
+    }
+    if (report && reviewPly >= 0) {
+      return computeLastMovedPiecesFromSteps(report.moves, reviewPly + 1);
+    }
+    const fb = fallbackFens[reviewPly + 1];
+    return fb?.lastMovedPieces || EMPTY_LAST_MOVED_PIECES;
+  }, [previewMove, moves, fenStart, liveFen, report, reviewPly, fallbackFens]);
 
   const boardArrows: BoardArrow[] = useMemo(() => {
     if (previewMove) return previewMove.arrows;
@@ -414,6 +458,7 @@ export const SovereignAnalysisPanel: React.FC<SovereignAnalysisPanelProps> = ({
                 onMove={() => false}
                 preferences={preferences}
                 lastMove={boardLastMove}
+                lastMovedPieces={boardLastMovedPieces}
                 recommendedArrows={boardArrows}
               />
             </div>

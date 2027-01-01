@@ -2,7 +2,7 @@ import express, { NextFunction, Request, Response } from 'express';
 import { Chess } from 'chess.js';
 import { GoogleGenAI } from '@google/genai';
 import { z } from 'zod';
-import { getAllOpenings, queryAll, queryOne, runSql, runTransaction, writeAuditLog } from './chessDb.ts';
+import { getAllOpenings, getSetting, queryAll, queryOne, runSql, runTransaction, setSetting, writeAuditLog } from './chessDb.ts';
 import { makeId } from './auth.ts';
 import { SKILL_CATEGORIES, getPhase1Config, type SkillCategoryId } from './phase1Db.ts';
 import {
@@ -221,7 +221,8 @@ function getCoachQuestionsUsedToday(userId: string, today: string): number {
     'SELECT COALESCE(SUM(question_count), 0) as total FROM coach_conversations WHERE user_id = ? AND daily_date = ?',
     [userId, today]
   );
-  return row?.total || 0;
+  const archivedCleared = getSetting<number>(`coach_cleared_daily:${userId}:${today}`, 0) || 0;
+  return (row?.total || 0) + archivedCleared;
 }
 
 function createGeminiClient(): GoogleGenAI | null {
@@ -404,9 +405,10 @@ export function createPhase2Router(deps: Phase2RouterDeps) {
       opening_name: string;
       messages_json: string;
       question_count: number;
+      game_session_id?: string | null;
       created_at: string;
       updated_at: string;
-    }>('SELECT * FROM coach_conversations WHERE user_id = ? ORDER BY updated_at DESC LIMIT 20', [req.userId!]);
+    }>('SELECT * FROM coach_conversations WHERE user_id = ? ORDER BY updated_at DESC LIMIT 50', [req.userId!]);
 
     res.json({
       configured: Boolean(process.env.GEMINI_API_KEY),
@@ -422,6 +424,7 @@ export function createPhase2Router(deps: Phase2RouterDeps) {
         fen: r.fen,
         openingName: r.opening_name,
         questionCount: r.question_count,
+        gameSessionId: r.game_session_id || null,
         messages: (() => {
           try {
             return JSON.parse(r.messages_json || '[]');
@@ -439,6 +442,7 @@ export function createPhase2Router(deps: Phase2RouterDeps) {
     const parsed = z
       .object({
         sessionId: z.string().max(80).optional(),
+        gameSessionId: z.string().max(100).optional().nullable(),
         question: z.string().trim().min(2).max(1200),
         mode: z
           .enum([
@@ -534,6 +538,44 @@ export function createPhase2Router(deps: Phase2RouterDeps) {
         ? `${parsed.data.evalCp >= 0 ? '+' : ''}${(parsed.data.evalCp / 100).toFixed(2)} (positive favors White)`
         : 'Not supplied';
 
+    let existingSession:
+      | {
+          id: string;
+          messages_json: string;
+          title: string;
+          question_count: number;
+          daily_date: string;
+        }
+      | null
+      | undefined = null;
+    let prevMsgs: { role?: string; content?: string }[] = [];
+
+    if (parsed.data.sessionId) {
+      existingSession = queryOne<{
+        id: string;
+        messages_json: string;
+        title: string;
+        question_count: number;
+        daily_date: string;
+      }>('SELECT * FROM coach_conversations WHERE id = ? AND user_id = ?', [
+        parsed.data.sessionId,
+        req.userId!,
+      ]);
+      if (existingSession) {
+        try {
+          const raw = JSON.parse(existingSession.messages_json || '[]');
+          if (Array.isArray(raw)) prevMsgs = raw;
+        } catch {
+          prevMsgs = [];
+        }
+      }
+    }
+
+    const recentContextLines = prevMsgs
+      .slice(-12)
+      .filter((m) => (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string' && m.content.trim())
+      .map((m) => `${m.role === 'user' ? 'Student' : 'Coach'}: ${m.content!.trim()}`);
+
     const prompt = [
       `Coaching Mode: ${parsed.data.mode} — ${modeDirectives[parsed.data.mode]}`,
       weakNote,
@@ -544,6 +586,9 @@ export function createPhase2Router(deps: Phase2RouterDeps) {
       `Position Evaluation: ${evalStr}`,
       `Candidate Best Move: ${parsed.data.bestMove || 'None specified'}`,
       `Legal Moves (${legalMoves.length}): ${legalMoves.slice(0, 45).join(', ')}`,
+      ...(recentContextLines.length > 0
+        ? ['', 'Previous Conversation Context (newest last):', ...recentContextLines]
+        : []),
       '',
       `Student Question: ${parsed.data.question}`,
     ].join('\n');
@@ -568,43 +613,29 @@ export function createPhase2Router(deps: Phase2RouterDeps) {
       const userTurn = { role: 'user', content: parsed.data.question, mode: parsed.data.mode, createdAt: now };
       const coachTurn = { role: 'assistant', content: answer, createdAt: now };
 
-      let sessionId = parsed.data.sessionId;
+      let sessionId = existingSession?.id;
       let updatedMessages: unknown[] = [userTurn, coachTurn];
       let sessionTitle = parsed.data.openingName
         ? `${parsed.data.openingName}: ${parsed.data.question.slice(0, 38)}`
         : parsed.data.question.slice(0, 56);
 
-      if (sessionId) {
-        const existing = queryOne<{ id: string; messages_json: string; title: string; question_count: number; daily_date: string }>(
-          'SELECT * FROM coach_conversations WHERE id = ? AND user_id = ?',
-          [sessionId, req.userId!]
+      if (sessionId && existingSession) {
+        updatedMessages = [...prevMsgs, userTurn, coachTurn];
+        sessionTitle = existingSession.title;
+        runSql(
+          `UPDATE coach_conversations
+           SET fen = ?, opening_name = ?, messages_json = ?, daily_date = ?, question_count = question_count + 1, updated_at = ?
+           WHERE id = ? AND user_id = ?`,
+          [parsed.data.fen, parsed.data.openingName, JSON.stringify(updatedMessages), today, now, sessionId, req.userId!]
         );
-        if (existing) {
-          let prevMsgs: unknown[] = [];
-          try {
-            prevMsgs = JSON.parse(existing.messages_json || '[]') as unknown[];
-          } catch {
-            prevMsgs = [];
-          }
-          updatedMessages = [...prevMsgs.slice(-24), userTurn, coachTurn];
-          sessionTitle = existing.title;
-          runSql(
-            `UPDATE coach_conversations
-             SET fen = ?, opening_name = ?, messages_json = ?, daily_date = ?, question_count = question_count + 1, updated_at = ?
-             WHERE id = ? AND user_id = ?`,
-            [parsed.data.fen, parsed.data.openingName, JSON.stringify(updatedMessages), today, now, sessionId, req.userId!]
-          );
-        } else {
-          sessionId = undefined;
-        }
       }
 
       if (!sessionId) {
         sessionId = makeId('coach');
         runSql(
           `INSERT INTO coach_conversations
-            (id, user_id, title, context_type, fen, opening_name, messages_json, daily_date, question_count, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+            (id, user_id, title, context_type, fen, opening_name, messages_json, daily_date, question_count, game_session_id, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
           [
             sessionId,
             req.userId!,
@@ -614,6 +645,7 @@ export function createPhase2Router(deps: Phase2RouterDeps) {
             parsed.data.openingName,
             JSON.stringify(updatedMessages),
             today,
+            parsed.data.gameSessionId || null,
             now,
             now,
           ]
@@ -625,6 +657,7 @@ export function createPhase2Router(deps: Phase2RouterDeps) {
 
       res.json({
         sessionId,
+        gameSessionId: parsed.data.gameSessionId || null,
         title: sessionTitle,
         answer,
         messages: updatedMessages,
@@ -637,6 +670,42 @@ export function createPhase2Router(deps: Phase2RouterDeps) {
         error: err instanceof Error ? err.message : 'AI Coach request failed. Please try again.',
       });
     }
+  });
+
+  router.post('/api/coach/clear-ended-game', requireAuth, (req: AuthedRequest, res: Response) => {
+    const parsed = z
+      .object({
+        gameSessionId: z.string().trim().min(1).max(100),
+      })
+      .safeParse(req.body || {});
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Valid gameSessionId is required.' });
+      return;
+    }
+
+    const { gameSessionId } = parsed.data;
+    const today = utcToday();
+    const matching = queryAll<{ id: string; daily_date: string; question_count: number }>(
+      'SELECT id, daily_date, question_count FROM coach_conversations WHERE user_id = ? AND game_session_id = ?',
+      [req.userId!, gameSessionId]
+    );
+
+    if (matching.length > 0) {
+      const todayCount = matching
+        .filter((r) => r.daily_date === today)
+        .reduce((sum, r) => sum + (r.question_count || 0), 0);
+      if (todayCount > 0) {
+        const key = `coach_cleared_daily:${req.userId!}:${today}`;
+        const prev = getSetting<number>(key, 0) || 0;
+        setSetting(key, prev + todayCount);
+      }
+      runSql('DELETE FROM coach_conversations WHERE user_id = ? AND game_session_id = ?', [
+        req.userId!,
+        gameSessionId,
+      ]);
+    }
+
+    res.json({ ok: true, clearedCount: matching.length });
   });
 
   router.delete('/api/coach/sessions/:id', requireAuth, (req: AuthedRequest, res: Response) => {

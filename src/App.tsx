@@ -731,7 +731,7 @@ export default function App() {
     <div className="min-h-screen overflow-x-clip text-slate-900 transition-colors dark:text-[#F8FAFC]">
       {/* Single-Row Sticky Top Navigation with Responsive Dropdowns */}
       <header className="sticky top-0 z-40 border-b border-slate-200 bg-white/95 backdrop-blur-sm dark:border-slate-800 dark:bg-[#101827]/95">
-        <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-2 px-3 sm:gap-3 sm:px-6">
+        <div className="mx-auto flex h-12 max-w-7xl items-center justify-between gap-2 px-2.5 sm:h-14 sm:gap-3 sm:px-6">
           {/* Left: Brand */}
           <button
             type="button"
@@ -1031,7 +1031,7 @@ export default function App() {
       )}
 
       {/* Main Content */}
-      <main className="mx-auto max-w-7xl px-3 py-4 sm:px-6 sm:py-6">
+      <main className="mx-auto max-w-7xl px-2.5 py-2 sm:px-6 sm:py-6">
         <Suspense fallback={<FeatureSuspenseFallback tab={activeTab} />}>
           {activeTab === 'dashboard' && (
             <DashboardView
@@ -1377,18 +1377,18 @@ export default function App() {
                 key={id}
                 type="button"
                 onClick={() => navigate(id)}
-                className={`flex min-h-[56px] flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition ${
+                className={`flex min-h-[50px] flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition ${
                   active
                     ? 'text-pink-600 dark:text-[#E5B85C]'
                     : 'text-slate-500 hover:text-slate-900 dark:text-[#94A3B8] dark:hover:text-white'
                 }`}
               >
                 <span
-                  className={`flex h-7 w-10 items-center justify-center rounded-xl transition ${
+                  className={`flex h-6 w-9 items-center justify-center rounded-xl transition ${
                     active ? 'bg-pink-500/15 dark:bg-[#E5B85C]/20' : ''
                   }`}
                 >
-                  <Icon className="h-[18px] w-[18px]" />
+                  <Icon className="h-[17px] w-[17px]" />
                 </span>
                 <span>{label}</span>
               </button>

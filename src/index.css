@@ -81,23 +81,30 @@
   margin-left: auto;
   margin-right: auto;
 }
+.opening-board-width {
+  width: 100%;
+  min-width: 0;
+  max-width: min(100%, clamp(212px, calc(100dvh - 352px), 440px));
+  margin-left: auto;
+  margin-right: auto;
+}
 .opening-quiz-width {
   width: 100%;
   min-width: 0;
-  max-width: min(100%, 440px);
+  max-width: min(100%, clamp(220px, calc(100dvh - 330px), 440px));
   margin-left: auto;
   margin-right: auto;
 }
 @media (min-width: 768px) {
-  .opening-stage-width {
-    max-width: min(100%, clamp(360px, calc(100dvh - 280px), 520px));
-  }
+  .opening-stage-width,
+  .opening-board-width,
   .opening-quiz-width {
     max-width: min(100%, clamp(360px, calc(100dvh - 280px), 520px));
   }
 }
 @media (min-width: 1024px) {
   .opening-stage-width,
+  .opening-board-width,
   .opening-quiz-width {
     max-width: 580px;
   }

@@ -20,6 +20,12 @@ import {
 } from 'lucide-react';
 import { ChessBoard } from './ChessBoard.tsx';
 import { useAppearance } from '../../context/AppearanceContext.tsx';
+import {
+  applyMoveToLastMovedPieces,
+  EMPTY_LAST_MOVED_PIECES,
+  syncLastMovedWithPosition,
+  type LastMovedPieces,
+} from '../../chess/lastMovedPieces.ts';
 import type {
   AcademyUser,
   BoardArrow,
@@ -822,15 +828,28 @@ export const EndgameWorldTutorialModal: React.FC<EndgameWorldTutorialModalProps>
   const boardState = useMemo(() => {
     const chess = new Chess(chapter.fen);
     let lastMove: { from: string; to: string } | null = null;
+    let tracked: LastMovedPieces = EMPTY_LAST_MOVED_PIECES;
     const bounded = Math.min(stepIdx, chapter.steps.length);
     for (let i = 0; i < bounded; i++) {
       const m = chess.move(chapter.steps[i].moveSan);
-      if (m) lastMove = { from: m.from, to: m.to };
+      if (m) {
+        lastMove = { from: m.from, to: m.to };
+        tracked = syncLastMovedWithPosition(
+          chess,
+          applyMoveToLastMovedPieces(tracked, {
+            color: m.color,
+            from: m.from,
+            to: m.to,
+            flags: m.flags,
+          })
+        );
+      }
     }
     const currentStep = bounded > 0 ? chapter.steps[bounded - 1] : null;
     return {
       fen: customFen || chess.fen(),
       lastMove: customFen ? lastBoardMove : lastMove,
+      lastMovedPieces: customFen ? undefined : tracked,
       arrows: customFen ? [] : currentStep?.arrows || chapter.introArrows,
       highlights: customFen ? [] : currentStep?.highlightSquares || chapter.introHighlights,
       stepTitle: currentStep?.title || 'Starting Concept Position',
@@ -1052,6 +1071,7 @@ export const EndgameWorldTutorialModal: React.FC<EndgameWorldTutorialModalProps>
                         onMove={handleInteractiveMove}
                         preferences={prefs}
                         lastMove={boardState.lastMove}
+                        lastMovedPieces={boardState.lastMovedPieces}
                         highlightSquares={boardState.highlights}
                         recommendedArrows={boardState.arrows}
                       />

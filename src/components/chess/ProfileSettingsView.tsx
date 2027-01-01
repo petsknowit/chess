@@ -215,6 +215,7 @@ export const ProfileSettingsView: React.FC<ProfileSettingsViewProps> = ({
             <div className="grid gap-2 sm:grid-cols-2">
               {(
                 [
+                  ['showLastMovedPieces', 'Last-Moved Piece (Both Sides)'],
                   ['showLegalMoves', 'Legal Move Dots'],
                   ['showCoordinates', 'Board Coordinates'],
                   ['showRecommendedArrows', 'Show Me Why Arrows'],
@@ -232,7 +233,11 @@ export const ProfileSettingsView: React.FC<ProfileSettingsViewProps> = ({
                   <span>{label}</span>
                   <input
                     type="checkbox"
-                    checked={Boolean(prefs[key])}
+                    checked={
+                      key === 'showLastMovedPieces'
+                        ? prefs.showLastMovedPieces !== false
+                        : Boolean(prefs[key])
+                    }
                     onChange={(e) => setPref(key, e.target.checked)}
                     className="accent-[#E5B85C]"
                   />

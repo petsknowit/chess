@@ -269,6 +269,13 @@ export interface StoredActiveEndgame {
   moves: string[];
   evalHistory: number[];
   hintsUsed: number;
+  moveStreak?: {
+    current: number;
+    best: number;
+    totalBonusXp: number;
+    strongMovesCount: number;
+    mistakesCount: number;
+  };
   updatedAt: string;
 }
 

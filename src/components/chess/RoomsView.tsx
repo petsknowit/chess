@@ -24,6 +24,8 @@ import {
 } from 'lucide-react';
 import { ChessBoard } from './ChessBoard.tsx';
 import { academyApi, getAcademyToken, setAcademyToken } from '../../lib/api.ts';
+import { clearEndedGameCoachData, type GameEndCondition } from '../../chess/gameEndDetector.ts';
+import { computeLastMovedPiecesFromMoves } from '../../chess/lastMovedPieces.ts';
 import { playChessSound } from '../../chess/ranks.ts';
 import {
   TIME_CONTROLS,
@@ -107,6 +109,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
   const tabIdRef = useRef<string>(getTabClientId());
   const lastMoveCountRef = useRef<number>(0);
   const awardedKeysRef = useRef<Set<string>>(new Set());
+  const clearedCoachKeysRef = useRef<Set<string>>(new Set());
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
   activeCodeRef.current = activeRoom?.code ?? null;
@@ -231,6 +234,30 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [activeRoom?.chat.length]);
+
+  // Clear any ended-game Coach context once when a multiplayer match finishes
+  useEffect(() => {
+    if (!activeRoom || activeRoom.status !== 'finished') return;
+    const roomSessionKey = `room_${activeRoom.id}_${activeRoom.moves.length}_${activeRoom.result || 'done'}`;
+    if (clearedCoachKeysRef.current.has(roomSessionKey)) return;
+    clearedCoachKeysRef.current.add(roomSessionKey);
+
+    const lowerReason = (activeRoom.resultReason || '').toLowerCase();
+    let condition: GameEndCondition = 'automatic_draw';
+    if (lowerReason.includes('checkmate')) condition = 'checkmate';
+    else if (lowerReason.includes('stalemate')) condition = 'stalemate';
+    else if (lowerReason.includes('resign')) condition = 'resignation';
+    else if (lowerReason.includes('agreement') || lowerReason.includes('mutual')) condition = 'draw_agreement';
+    else if (lowerReason.includes('repetition')) condition = 'threefold_repetition';
+    else if (lowerReason.includes('fifty') || lowerReason.includes('50')) condition = 'fifty_move_rule';
+    else if (lowerReason.includes('insufficient')) condition = 'insufficient_material';
+    else if (lowerReason.includes('time') || lowerReason.includes('flag')) condition = 'timeout';
+
+    clearEndedGameCoachData(roomSessionKey, condition, activeRoom.resultReason || 'Multiplayer match ended');
+    if (getAcademyToken()) {
+      void academyApi.clearEndedGameCoach(roomSessionKey).catch(() => {});
+    }
+  }, [activeRoom?.id, activeRoom?.status, activeRoom?.moves.length, activeRoom?.result, activeRoom?.resultReason]);
 
   // Award XP once per finished multiplayer match
   useEffect(() => {
@@ -376,6 +403,11 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
       return new Chess();
     }
   }, [activeRoom?.fen]);
+
+  const roomLastMovedPieces = useMemo(
+    () => computeLastMovedPiecesFromMoves(activeRoom?.moves || []),
+    [activeRoom?.moves]
+  );
 
   const myColor: ColorSide | null = useMemo(() => {
     if (!activeRoom) return null;
@@ -577,6 +609,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
               onMove={handleRoomMove}
               preferences={user.preferences}
               lastMove={activeRoom.lastMove}
+              lastMovedPieces={roomLastMovedPieces}
             />
 
             {renderPlayerCard(bottomColor)}

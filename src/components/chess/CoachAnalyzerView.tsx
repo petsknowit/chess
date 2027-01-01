@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Chess } from 'chess.js';
 import {
   Activity,
@@ -13,7 +13,9 @@ import {
   ChevronRight,
   Compass,
   Crown,
+  Flag,
   Gift,
+  Handshake,
   RotateCcw,
   Send,
   Sparkles,
@@ -26,6 +28,22 @@ import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YA
 import { academyApi } from '../../lib/api.ts';
 import { useAppearance } from '../../context/AppearanceContext.tsx';
 import { ChessBoard } from './ChessBoard.tsx';
+import { CoachHistoryDisplay } from './CoachHistoryDisplay.tsx';
+import { pairCoachMessages } from '../../chess/coachHistory.ts';
+import {
+  clearEndedGameCoachData,
+  createGameSessionId,
+  detectChessGameEnd,
+  ENDED_GAME_EVENT_NAME,
+  isGameSessionEnded,
+  type EndedGameCoachEventDetail,
+  type GameEndCondition,
+} from '../../chess/gameEndDetector.ts';
+import {
+  computeLastMovedPiecesFromMoves,
+  computeLastMovedPiecesFromSteps,
+  EMPTY_LAST_MOVED_PIECES,
+} from '../../chess/lastMovedPieces.ts';
 import type { AcademyUser, BoardArrow } from '../../chess/types.ts';
 
 export type CoachSubTab = 'coach' | 'analyzer' | 'reports' | 'recommendations';
@@ -120,8 +138,15 @@ export const CoachAnalyzerView: React.FC<CoachAnalyzerViewProps> = ({
   const [coachOpeningName, setCoachOpeningName] = useState<string>('Italian Game (Giuoco Piano)');
   const [coachMode, setCoachMode] = useState<CoachMode>('explain_position');
   const [coachQuestion, setCoachQuestion] = useState<string>('');
+  const [pendingCoachQuestion, setPendingCoachQuestion] = useState<string | null>(null);
   const [coachBusy, setCoachBusy] = useState(false);
   const [coachError, setCoachError] = useState<string | null>(null);
+  const [studyGameSessionId, setStudyGameSessionId] = useState<string | null>(null);
+  const [coachResetNotice, setCoachResetNotice] = useState<string | null>(null);
+  const initializedCoachRef = useRef(false);
+  const initializedAnalyzerRef = useRef(false);
+  const coachAbortRef = useRef<AbortController | null>(null);
+  const coachReqGenRef = useRef<number>(0);
 
   // Analyzer state
   const [analyzerList, setAnalyzerList] = useState<AnalyzedGamesRes | null>(null);
@@ -148,6 +173,54 @@ export const CoachAnalyzerView: React.FC<CoachAnalyzerViewProps> = ({
     setSubTab(initialSubTab);
   }, [initialSubTab]);
 
+  useEffect(() => {
+    initializedCoachRef.current = false;
+    initializedAnalyzerRef.current = false;
+    coachReqGenRef.current += 1;
+    coachAbortRef.current?.abort();
+    coachAbortRef.current = null;
+    setActiveSessionId(undefined);
+    setCoachMessages([]);
+    setPendingCoachQuestion(null);
+    setCoachResetNotice(null);
+  }, [user.id, isGuest]);
+
+  useEffect(() => {
+    return () => {
+      coachReqGenRef.current += 1;
+      coachAbortRef.current?.abort();
+      coachAbortRef.current = null;
+    };
+  }, []);
+
+  // Listen for ended-game cleanup events from Play Arena / Multiplayer Rooms
+  useEffect(() => {
+    const handleGlobalGameEnd = (event: Event) => {
+      const detail = (event as CustomEvent<EndedGameCoachEventDetail>).detail;
+      if (!detail?.gameSessionId) return;
+      setCoachData((prev) => {
+        if (!prev) return prev;
+        const nextSessions = prev.sessions.filter((s) => s.gameSessionId !== detail.gameSessionId);
+        if (nextSessions.length === prev.sessions.length) return prev;
+        return { ...prev, sessions: nextSessions };
+      });
+      if (studyGameSessionId && detail.gameSessionId === studyGameSessionId) {
+        coachReqGenRef.current += 1;
+        coachAbortRef.current?.abort();
+        coachAbortRef.current = null;
+        setActiveSessionId(undefined);
+        setCoachMessages([]);
+        setPendingCoachQuestion(null);
+        setCoachBusy(false);
+        setCoachError(null);
+        setCoachQuestion('');
+        setCoachResetNotice(`${detail.reason || 'Game ended'} — ended-game Coach data cleared.`);
+      }
+    };
+    window.addEventListener(ENDED_GAME_EVENT_NAME, handleGlobalGameEnd);
+    return () => window.removeEventListener(ENDED_GAME_EVENT_NAME, handleGlobalGameEnd);
+  }, [studyGameSessionId]);
+
   const loadWorkspaceData = useCallback(async () => {
     try {
       const recRes = await academyApi.getRecommendations();
@@ -164,15 +237,23 @@ export const CoachAnalyzerView: React.FC<CoachAnalyzerViewProps> = ({
         academyApi.getAnalyzedGames(),
         academyApi.getWeeklyReport(),
       ]);
-      setCoachData(cRes);
-      if (cRes.sessions.length > 0 && !activeSessionId) {
-        setActiveSessionId(cRes.sessions[0].id);
-        setCoachMessages(cRes.sessions[0].messages || []);
-        if (cRes.sessions[0].fen) setCoachFen(cRes.sessions[0].fen);
-        if (cRes.sessions[0].openingName) setCoachOpeningName(cRes.sessions[0].openingName);
+      const visibleSessions = cRes.sessions.filter(
+        (s) => !s.gameSessionId || !isGameSessionEnded(s.gameSessionId)
+      );
+      setCoachData({ ...cRes, sessions: visibleSessions });
+      if (visibleSessions.length > 0 && !initializedCoachRef.current) {
+        initializedCoachRef.current = true;
+        setActiveSessionId(visibleSessions[0].id);
+        setCoachMessages(visibleSessions[0].messages || []);
+        setStudyGameSessionId(visibleSessions[0].gameSessionId || null);
+        if (visibleSessions[0].fen) setCoachFen(visibleSessions[0].fen);
+        if (visibleSessions[0].openingName) setCoachOpeningName(visibleSessions[0].openingName);
+      } else {
+        initializedCoachRef.current = true;
       }
       setAnalyzerList(aRes);
-      if (aRes.games.length > 0 && !activeDetail) {
+      if (aRes.games.length > 0 && !initializedAnalyzerRef.current) {
+        initializedAnalyzerRef.current = true;
         const det = await academyApi.getAnalyzedGameDetail(aRes.games[0].id);
         setActiveDetail(det);
         setReplayPly(0);
@@ -181,7 +262,7 @@ export const CoachAnalyzerView: React.FC<CoachAnalyzerViewProps> = ({
     } catch {
       // handled per section
     }
-  }, [isGuest, activeSessionId, activeDetail]);
+  }, [isGuest]);
 
   useEffect(() => {
     void loadWorkspaceData();
@@ -209,12 +290,78 @@ export const CoachAnalyzerView: React.FC<CoachAnalyzerViewProps> = ({
   }, [pendingAnalyze, onClearPendingAnalyze]);
 
   // ── Coach Handlers ──────────────────────────────────────────────────────────
+  const clearEndedStudyGame = useCallback(
+    async (condition: GameEndCondition, reason: string) => {
+      coachReqGenRef.current += 1;
+      coachAbortRef.current?.abort();
+      coachAbortRef.current = null;
+
+      const endedSessionId = studyGameSessionId || createGameSessionId('study');
+      const freshBoard = new Chess();
+      setCoachFen(freshBoard.fen());
+      setCoachMoves([]);
+      setCoachOpeningName('Starting Position');
+      setActiveSessionId(undefined);
+      setCoachMessages([]);
+      setPendingCoachQuestion(null);
+      setCoachBusy(false);
+      setCoachError(null);
+      setCoachQuestion('');
+      setStudyGameSessionId(createGameSessionId('study'));
+      setCoachResetNotice(`${reason || 'Game ended'} — ended-game Coach data cleared.`);
+      showToast(`${reason || 'Game ended'} — AI Coach cleared and ready.`);
+
+      clearEndedGameCoachData(endedSessionId, condition, reason);
+      if (!isGuest) {
+        setCoachData((prev) =>
+          prev ? { ...prev, sessions: prev.sessions.filter((s) => s.gameSessionId !== endedSessionId) } : prev
+        );
+        try {
+          await academyApi.clearEndedGameCoach(endedSessionId);
+          const refreshed = await academyApi.getCoachSessions();
+          setCoachData({
+            ...refreshed,
+            sessions: refreshed.sessions.filter((s) => !s.gameSessionId || !isGameSessionEnded(s.gameSessionId)),
+          });
+        } catch {
+          // ignore network errors during cleanup
+        }
+      }
+    },
+    [studyGameSessionId, isGuest, showToast]
+  );
+
+  const studyChess = useMemo(() => {
+    try {
+      return new Chess(coachFen);
+    } catch {
+      return null;
+    }
+  }, [coachFen]);
+
+  const studyClaimableDraw: GameEndCondition | null = studyChess
+    ? studyChess.isThreefoldRepetition()
+      ? 'threefold_repetition'
+      : typeof studyChess.isDrawByFiftyMoves === 'function' && studyChess.isDrawByFiftyMoves()
+      ? 'fifty_move_rule'
+      : null
+    : null;
+
   const handleCoachBoardMove = (from: string, to: string, promotion?: string): boolean => {
     try {
       const c = new Chess(coachFen);
       const promo = promotion === 'r' || promotion === 'b' || promotion === 'n' ? promotion : 'q';
       const mv = c.move({ from, to, promotion: promo });
       if (!mv) return false;
+      setCoachResetNotice(null);
+      if (!studyGameSessionId) {
+        setStudyGameSessionId(createGameSessionId('study'));
+      }
+      const endInfo = detectChessGameEnd(c);
+      if (endInfo.isEnded) {
+        void clearEndedStudyGame(endInfo.condition || 'automatic_draw', endInfo.reason);
+        return true;
+      }
       setCoachFen(c.fen());
       setCoachMoves((prev) => [...prev, mv.san]);
       return true;
@@ -223,6 +370,8 @@ export const CoachAnalyzerView: React.FC<CoachAnalyzerViewProps> = ({
     }
   };
 
+  const coachExchanges = useMemo(() => pairCoachMessages(coachMessages), [coachMessages]);
+
   const handleAskCoach = async (customPrompt?: string) => {
     const q = (customPrompt ?? coachQuestion).trim();
     if (!q || coachBusy) return;
@@ -230,26 +379,61 @@ export const CoachAnalyzerView: React.FC<CoachAnalyzerViewProps> = ({
       onRequireAuth('Sign in to chat with the AI Chess Coach and save your coaching sessions.');
       return;
     }
+
+    const myGen = ++coachReqGenRef.current;
+    coachAbortRef.current?.abort();
+    const controller = new AbortController();
+    coachAbortRef.current = controller;
+
     setCoachError(null);
+    setCoachResetNotice(null);
+    setPendingCoachQuestion(q);
+    if (!customPrompt) setCoachQuestion('');
     setCoachBusy(true);
     try {
-      const res = await academyApi.askCoachSession({
-        sessionId: activeSessionId,
-        question: q,
-        mode: coachMode,
-        fen: coachFen,
-        moves: coachMoves,
-        openingName: coachOpeningName,
-      });
+      const res = await academyApi.askCoachSession(
+        {
+          sessionId: activeSessionId,
+          gameSessionId: studyGameSessionId,
+          question: q,
+          mode: coachMode,
+          fen: coachFen,
+          moves: coachMoves,
+          openingName: coachOpeningName,
+        },
+        controller.signal
+      );
+      if (myGen !== coachReqGenRef.current || controller.signal.aborted) {
+        return;
+      }
       setActiveSessionId(res.sessionId);
       setCoachMessages(res.messages);
-      if (!customPrompt) setCoachQuestion('');
       const refreshed = await academyApi.getCoachSessions();
-      setCoachData(refreshed);
+      if (myGen !== coachReqGenRef.current || controller.signal.aborted) {
+        return;
+      }
+      setCoachData({
+        ...refreshed,
+        sessions: refreshed.sessions.filter((s) => !s.gameSessionId || !isGameSessionEnded(s.gameSessionId)),
+      });
     } catch (e) {
+      if (
+        (e instanceof DOMException && e.name === 'AbortError') ||
+        (e instanceof Error && e.name === 'AbortError') ||
+        myGen !== coachReqGenRef.current
+      ) {
+        return;
+      }
+      if (!customPrompt) setCoachQuestion(q);
       setCoachError(e instanceof Error ? e.message : 'Unable to reach AI Coach.');
     } finally {
-      setCoachBusy(false);
+      if (coachAbortRef.current === controller) {
+        coachAbortRef.current = null;
+      }
+      if (myGen === coachReqGenRef.current) {
+        setPendingCoachQuestion(null);
+        setCoachBusy(false);
+      }
     }
   };
 
@@ -261,7 +445,10 @@ export const CoachAnalyzerView: React.FC<CoachAnalyzerViewProps> = ({
         setCoachMessages([]);
       }
       const refreshed = await academyApi.getCoachSessions();
-      setCoachData(refreshed);
+      setCoachData({
+        ...refreshed,
+        sessions: refreshed.sessions.filter((s) => !s.gameSessionId || !isGameSessionEnded(s.gameSessionId)),
+      });
     } catch {
       // ignore
     }
@@ -319,6 +506,27 @@ export const CoachAnalyzerView: React.FC<CoachAnalyzerViewProps> = ({
   const activeStep = useMemo(() => {
     if (!activeDetail || replayPly <= 0) return null;
     return activeDetail.moves[Math.min(replayPly - 1, activeDetail.moves.length - 1)] || null;
+  }, [activeDetail, replayPly]);
+
+  const studyLastMovedPieces = useMemo(() => {
+    if (coachMoves.length === 0) return EMPTY_LAST_MOVED_PIECES;
+    try {
+      const probe = new Chess();
+      for (const san of coachMoves) {
+        if (!probe.move(san)) return EMPTY_LAST_MOVED_PIECES;
+      }
+      if (probe.fen().split(' ')[0] !== coachFen.split(' ')[0]) {
+        return EMPTY_LAST_MOVED_PIECES;
+      }
+      return computeLastMovedPiecesFromMoves(coachMoves);
+    } catch {
+      return EMPTY_LAST_MOVED_PIECES;
+    }
+  }, [coachMoves, coachFen]);
+
+  const analyzerLastMovedPieces = useMemo(() => {
+    if (!activeDetail) return EMPTY_LAST_MOVED_PIECES;
+    return computeLastMovedPiecesFromSteps(activeDetail.moves, replayPly);
   }, [activeDetail, replayPly]);
 
   const evalCurveData = useMemo(() => {
@@ -454,6 +662,8 @@ export const CoachAnalyzerView: React.FC<CoachAnalyzerViewProps> = ({
                   setCoachFen(c.fen());
                   setCoachMoves([]);
                   setCoachOpeningName('Starting Position');
+                  setStudyGameSessionId(createGameSessionId('study'));
+                  setCoachResetNotice(null);
                 }}
                 className="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-xl border border-slate-200 px-2.5 text-xs font-semibold text-slate-700 hover:border-amber-400 dark:border-slate-700 dark:text-[#AAB7C9]"
               >
@@ -468,8 +678,38 @@ export const CoachAnalyzerView: React.FC<CoachAnalyzerViewProps> = ({
                 interactive
                 onMove={handleCoachBoardMove}
                 preferences={user.preferences}
+                lastMovedPieces={studyLastMovedPieces}
               />
             </div>
+
+            {studyGameSessionId && coachMoves.length > 0 && (
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    void clearEndedStudyGame(
+                      studyClaimableDraw || 'draw_agreement',
+                      studyClaimableDraw === 'threefold_repetition'
+                        ? 'Threefold repetition (Draw claimed)'
+                        : studyClaimableDraw === 'fifty_move_rule'
+                        ? 'Fifty-move rule (Draw claimed)'
+                        : 'Draw by agreement'
+                    )
+                  }
+                  className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-amber-400 dark:border-slate-700 dark:text-[#AAB7C9]"
+                >
+                  <Handshake className="h-3 w-3" />
+                  {studyClaimableDraw ? 'Claim Draw' : 'End Draw'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void clearEndedStudyGame('resignation', 'Game resigned')}
+                  className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-rose-300/70 px-2.5 py-1 text-[11px] font-semibold text-rose-600 hover:bg-rose-500/10 dark:text-rose-300"
+                >
+                  <Flag className="h-3 w-3" /> End / Resign Game
+                </button>
+              </div>
+            )}
 
             <div className="space-y-1.5">
               <label className="block text-[11px] font-bold text-slate-500 dark:text-[#AAB7C9]">
@@ -525,9 +765,15 @@ export const CoachAnalyzerView: React.FC<CoachAnalyzerViewProps> = ({
                   <button
                     type="button"
                     onClick={() => {
+                      coachReqGenRef.current += 1;
+                      coachAbortRef.current?.abort();
+                      coachAbortRef.current = null;
                       setActiveSessionId(undefined);
+                      setStudyGameSessionId(null);
                       setCoachMessages([]);
+                      setPendingCoachQuestion(null);
                       setCoachError(null);
+                      setCoachResetNotice(null);
                     }}
                     className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-amber-400 dark:border-slate-700 dark:text-[#AAB7C9]"
                   >
@@ -554,46 +800,40 @@ export const CoachAnalyzerView: React.FC<CoachAnalyzerViewProps> = ({
                 ))}
               </div>
 
-              {/* Messages */}
-              <div className={`max-h-[320px] min-h-[200px] space-y-2.5 overflow-y-auto p-3 ${subCardClass}`}>
-                {coachMessages.length === 0 ? (
-                  <div className="space-y-2 py-4 text-center text-xs text-slate-500 dark:text-[#AAB7C9]">
-                    <p className="font-semibold text-slate-700 dark:text-slate-200">
-                      Ask your AI Coach anything about the board on the left.
-                    </p>
-                    <p>
-                      Every reply is verified against legal chess moves in the live FEN and tailored to your personal skill profile.
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const preset = COACH_MODES.find((m) => m.id === coachMode);
-                        if (preset) void handleAskCoach(preset.samplePrompt);
-                      }}
-                      className="mt-1 inline-flex items-center gap-1.5 rounded-xl bg-[#E5B85C] px-3.5 py-2 text-xs font-bold text-[#101827]"
-                    >
-                      <Sparkles className="h-3.5 w-3.5" /> Run "{COACH_MODES.find((m) => m.id === coachMode)?.label}"
-                    </button>
-                  </div>
-                ) : (
-                  coachMessages.map((msg, i) => (
-                    <div
-                      key={`${msg.createdAt}-${i}`}
-                      className={`rounded-xl px-3.5 py-2.5 text-xs leading-relaxed ${
-                        msg.role === 'user'
-                          ? 'ml-8 bg-slate-900 text-white dark:bg-[#E5B85C] dark:text-[#101827]'
-                          : 'mr-4 border border-slate-200 bg-white text-slate-800 dark:border-slate-700 dark:bg-[#202D42] dark:text-[#F8FAFC]'
-                      }`}
-                    >
-                      <div className="whitespace-pre-wrap">{msg.content}</div>
+              {coachResetNotice && (
+                <div className="flex items-center gap-2 rounded-xl border border-emerald-300/60 bg-emerald-50/80 px-3 py-2 text-[11px] font-medium text-emerald-800 dark:border-emerald-500/35 dark:bg-emerald-950/30 dark:text-emerald-200">
+                  <RotateCcw className="h-3.5 w-3.5 shrink-0" />
+                  <span>{coachResetNotice}</span>
+                </div>
+              )}
+
+              {/* Single Visible Latest Response + Collapsible Archived History Dropdowns */}
+              <div className={coachExchanges.length === 0 && !coachBusy ? `p-3 ${subCardClass}` : 'min-w-0'}>
+                <CoachHistoryDisplay
+                  exchanges={coachExchanges}
+                  pendingQuestion={coachBusy ? pendingCoachQuestion : null}
+                  sessionKey={activeSessionId || 'new-chat'}
+                  emptyState={
+                    <div className="space-y-2 py-4 text-center text-xs text-slate-500 dark:text-[#AAB7C9]">
+                      <p className="font-semibold text-slate-700 dark:text-slate-200">
+                        Ask your AI Coach anything about the board on the left.
+                      </p>
+                      <p>
+                        Every reply is verified against legal chess moves in the live FEN and tailored to your personal skill profile.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const preset = COACH_MODES.find((m) => m.id === coachMode);
+                          if (preset) void handleAskCoach(preset.samplePrompt);
+                        }}
+                        className="mt-1 inline-flex items-center gap-1.5 rounded-xl bg-[#E5B85C] px-3.5 py-2 text-xs font-bold text-[#101827]"
+                      >
+                        <Sparkles className="h-3.5 w-3.5" /> Run "{COACH_MODES.find((m) => m.id === coachMode)?.label}"
+                      </button>
                     </div>
-                  ))
-                )}
-                {coachBusy && (
-                  <p className="px-2 text-xs text-slate-500 dark:text-[#AAB7C9]">
-                    Evaluating legal variations and preparing coaching notes...
-                  </p>
-                )}
+                  }
+                />
               </div>
 
               {coachError && (
@@ -658,7 +898,11 @@ export const CoachAnalyzerView: React.FC<CoachAnalyzerViewProps> = ({
                           type="button"
                           onClick={() => {
                             setActiveSessionId(s.id);
+                            setStudyGameSessionId(s.gameSessionId || null);
                             setCoachMessages(s.messages || []);
+                            setPendingCoachQuestion(null);
+                            setCoachError(null);
+                            setCoachResetNotice(null);
                             if (s.fen) setCoachFen(s.fen);
                             if (s.openingName) setCoachOpeningName(s.openingName);
                           }}
@@ -821,6 +1065,7 @@ export const CoachAnalyzerView: React.FC<CoachAnalyzerViewProps> = ({
                     interactive={false}
                     preferences={user.preferences}
                     lastMove={activeStep ? { from: activeStep.from, to: activeStep.to } : null}
+                    lastMovedPieces={analyzerLastMovedPieces}
                     recommendedArrows={analyzerArrows}
                   />
                 </div>

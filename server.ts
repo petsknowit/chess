@@ -274,6 +274,15 @@ const coachSchema = z.object({
   evalCp: z.number().optional(),
   bestMove: z.string().max(16).nullable().optional(),
   legalMoves: z.array(z.string().max(16)).max(120),
+  history: z
+    .array(
+      z.object({
+        role: z.enum(['user', 'assistant']),
+        content: z.string().max(1500),
+      })
+    )
+    .max(16)
+    .optional(),
 });
 
 const adminCreateOpeningSchema = z.object({
@@ -1065,11 +1074,16 @@ async function startServer() {
       return;
     }
 
-    const { question, fen, moves, openingName, evalCp, bestMove, legalMoves } = parsed.data;
+    const { question, fen, moves, openingName, evalCp, bestMove, legalMoves, history } = parsed.data;
     const evalSummary =
       typeof evalCp === 'number'
         ? `${evalCp >= 0 ? '+' : ''}${(evalCp / 100).toFixed(2)} (positive favors White, negative favors Black)`
         : 'Not yet evaluated';
+
+    const historyLines = (history || [])
+      .slice(-12)
+      .filter((m) => m.content.trim().length > 0)
+      .map((m) => `${m.role === 'user' ? 'Student' : 'Coach'}: ${m.content.trim()}`);
 
     const prompt = [
       `Opening context: ${openingName || 'Open play / Unclassified'}`,
@@ -1078,6 +1092,9 @@ async function startServer() {
       `Engine evaluation: ${evalSummary}`,
       `Engine top candidate move: ${bestMove || 'Not provided'}`,
       `Legal moves available (${legalMoves.length}): ${legalMoves.slice(0, 40).join(', ')}`,
+      ...(historyLines.length > 0
+        ? ['', 'Previous Conversation Context (newest last):', ...historyLines]
+        : []),
       '',
       `Student question: ${question}`,
     ].join('\n');
